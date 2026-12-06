@@ -1,0 +1,225 @@
+<!-- ralphex-base: 6a79b1f21715c8eceab2740ca5f2fbb3f4a78b59 -->
+
+# Модульная архитектура CDT внутри одного Python-пакета
+
+<!-- plan-slug: modular-python-core -->
+
+## Цель
+
+Разделить описание пайплайна, исполнение шагов, операции контекста и жизненный цикл запуска на модули с явной ответственностью. Сохранить один пакет `cdt-release`, установку через `pipx`, существующий Python SDK, CLI и совместимость записей запусков.
+
+Результат — возможность независимо изменять и проверять отдельные части CDT, не переписывая связанные подсистемы. Ускорение работы не является обещанным результатом.
+
+## Контекст
+
+- `cdt/pipeline/config.py` объединяет модели конфигурации, YAML-парсер, загрузку плагинов, условия, интерполяцию и исполняемый `ConfiguredStep`.
+- `cdt/pipeline/executor.py` исполняет последовательные и параллельные группы; для условий локально импортирует `config`, который сам импортирует executor.
+- `cdt/pipeline/runner.py::run_configured_pipeline()` одновременно подготавливает пайплайн, восстанавливает состояние, создаёт контекст, управляет записью запуска, блокировкой, логированием, rollback и очисткой истории.
+- `cdt/pipeline/context.py::PipelineContext` — dataclass с публичными изменяемыми полями. Плагины получают этот объект непосредственно через `cdt.sdk`; произвольная замена полей вложенными объектами нарушит совместимость.
+- Контекст использует общий `RLock` для согласованного изменения состояния параллельных шагов и записи checkpoint.
+- `cdt/runs.py` объединяет хранение записей, поиск истории, блокировки и `RunOutputRecorder`, подменяющий stdout/stderr.
+- `cdt/cli_commands/run.py` содержит не только CLI-проверки и подтверждение, но и оркестрацию captured-запуска.
+- Владельцы ресурсов различаются: обычный запуск, supervisor foreground capture и detached worker. Дочерние процессы не должны создавать дополнительные записи или захватывать блокировку владельца.
+- `cdt/foreground_run.py` уже отделяет POSIX-захват и завершение процессов от pipeline executor.
+- Существуют pytest-проверки конфигурации, SDK, execution, resume, статусов, release rollback, capture, retention и маскирования секретов. Некоторые проверки привязаны к текущим внутренним путям monkeypatch.
+
+## Объём работ
+
+- Разделение статического описания и исполняемой конфигурации.
+- Выделение подготовки пайплайна и восстановления запуска.
+- Выделение операций записи статуса, rollback и измерений из `PipelineContext`.
+- Отделение записи логов от хранилища запусков.
+- Отделение жизненного цикла обычного запуска и capture-оркестрации от соответствующих точек входа.
+- Совместимые фасады для существующих интерфейсов, регрессионные проверки и документация направлений зависимостей.
+
+## Вне объёма
+
+- Rust, IPC, отдельные процессы для плагинов и отдельные устанавливаемые пакеты.
+- Новые зависимости, менеджер плагинов, автоматическая установка интеграций.
+- Изменение CLI, схем YAML/JSON, правил retry, resume, подтверждения production или обработки сигналов.
+- Переписывание интеграций в `cdt/services/` и `cdt/steps/`.
+- Универсальный контейнер зависимостей, event bus, новый общий runtime для всех режимов.
+- Полное устранение Typer из внутренних ошибок: существующие типы и представление ошибок сохраняются.
+
+## Шаги реализации
+
+### Task 1: Зафиксировать совместимость внешних интерфейсов
+
+**Files:**
+- Modify: `tests/test_pipeline_registry.py`
+- Modify: `tests/test_pipeline_context.py`
+- Modify: `tests/test_pipeline_config.py`
+- Modify: `tests/test_pipeline_status_file.py`
+- Modify: `tests/test_pipeline_resume.py`
+- Modify: `tests/test_run_record_regressions.py`
+- Modify: `tests/test_examples.py`
+
+- [x] Дополнить существующие тесты недостающими проверками импорта и использования `cdt.sdk`, `cdt.pipeline`, `PipelineContext`, `ConfiguredStep`, `run_configured_pipeline` и `RunOutputRecorder` через прежние пути.
+- [x] Зафиксировать используемый контракт конструктора контекста, прямого чтения и присваивания публичных полей, изменения коллекций и вызова методов из пользовательского шага.
+- [x] Зафиксировать существенные поля status/checkpoint, зеркальную запись и восстановление существующих JSON-данных; исключить из точных сравнений только недетерминированные значения времени и идентификаторов.
+- [x] Проверить сохранение режима `record_run=False`, отсутствия двойной записи запуска и разграничения владельцев блокировки.
+- [x] Использовать временные каталоги и локальные тестовые плагины, без сетевых запросов и публикаций. Существующая реализация должна проходить добавленные проверки.
+
+### Task 2: Разделить статическую конфигурацию и исполнение настроенного шага
+
+**Files:**
+- Modify: `cdt/pipeline/config.py`
+- Modify: `cdt/pipeline/executor.py`
+- Modify: `cdt/pipeline/planning.py`
+- Modify: `cdt/pipeline/preflight.py`
+- Modify: `cdt/pipeline/validation.py`
+- Create: `cdt/pipeline/specs.py`
+- Create: `cdt/pipeline/conditions.py`
+- Create: `cdt/pipeline/configured.py`
+- Modify: `tests/test_pipeline_config.py`
+- Modify: `tests/test_pipeline_executor.py`
+- Modify: `tests/test_pipeline_plan.py`
+- Modify: `tests/test_pipeline_error_ux.py`
+
+- [ ] Перенести dataclass-модели `StepSpec`, `SequenceSpec`, `ParallelSpec`, `InputSpec`, `PipelineSpec`, `PipelineConfig` и union-типы в `specs.py`, без изменения полей и конструкторов.
+- [ ] Перенести проверку и вычисление условий в `conditions.py`; перевести executor, planner и validation на прямые импорты из статических модулей.
+- [ ] Перенести `ConfiguredStep`, построение дерева runtime-шагов и интерполяцию в `configured.py`. Сохранить стабильные step id, свежий экземпляр шага на каждую retry-попытку, timeout capabilities и границы build timing.
+- [ ] Оставить YAML-парсинг и обработку пользовательских inputs в `config.py`. Сохранить прежние доступные имена моделей и runtime-интерфейсов через явные реэкспорты либо тонкие ленивые обёртки, не дублируя реализацию.
+- [ ] Устранить обратную runtime-зависимость executor от `config.py`; `specs.py` и `conditions.py` не должны зависеть от executor, контекста или CLI.
+- [ ] Перенести monkeypatch внутренних runtime-зависимостей в тестах на новые места определения, сохранив отдельные проверки старых импортов и неизменности поведения.
+
+### Task 3: Выделить подготовку пайплайна и восстановление состояния
+
+**Files:**
+- Modify: `cdt/pipeline/runner.py`
+- Create: `cdt/pipeline/preparation.py`
+- Create: `cdt/pipeline/resume.py`
+- Modify: `tests/test_pipeline_resume.py`
+- Modify: `tests/test_pipeline_status_file.py`
+- Modify: `tests/test_runner.py`
+- Modify: `tests/test_pipeline_error_ux.py`
+
+- [ ] Выделить подготовку: загрузка конфигурации, регистрация встроенных шагов, импорт явно указанных плагинов, выбор пайплайна, validation, проверка inputs и построение runtime-дерева.
+- [ ] Возвращать из подготовки небольшой типизированный результат с необходимыми runner данными; не создавать записи запусков, не запускать шаги и не добавлять автоматическое обнаружение плагинов.
+- [ ] Перенести разрешение resume selector, обход дерева, загрузку resume JSON и проверки восстановленных inputs, step id, artifacts и values checkpoint в `resume.py`.
+- [ ] Сохранить существующий порядок проверок и точку восстановления относительно создания записи запуска: ошибки resume должны по-прежнему получать текущие статус и диагностику.
+- [ ] Сохранить сигнатуру `run_configured_pipeline()` и используемую тестами совместимую обёртку `_restore_resume_status()`.
+- [ ] Проверить неоднозначные имена шагов, селекторы `name@id`, отсутствующие artifacts, несовпадение inputs, непригодный после redaction checkpoint и частично завершённые параллельные группы.
+
+### Task 4: Разделить операции контекста без изменения SDK
+
+**Files:**
+- Modify: `cdt/pipeline/context.py`
+- Create: `cdt/pipeline/status.py`
+- Create: `cdt/pipeline/rollback.py`
+- Create: `cdt/pipeline/timing.py`
+- Modify: `tests/test_pipeline_context.py`
+- Modify: `tests/test_pipeline_executor.py`
+- Modify: `tests/test_pipeline_status_file.py`
+- Modify: `tests/test_pipeline_resume.py`
+- Modify: `tests/test_runner.py`
+- Modify: `tests/test_steps_release.py`
+
+- [ ] Сохранить `PipelineContext` как dataclass-фасад с прежними полями, сигнатурами и единственным источником изменяемого состояния. Не вводить вторые копии artifacts, timing, rollback или checkpoint.
+- [ ] Выделить построение status payload, безопасную сериализацию и атомарную запись основного и зеркального status в `status.py`.
+- [ ] Сохранить рекурсивную маскировку ключей checkpoint и правило `restorable=False` при изменении его содержимого redactor.
+- [ ] Выделить операции snapshot, именования и сохранения файлов, закрытия rollback boundary и восстановления в `rollback.py`; сохранить best-effort запись snapshot на диск и авторитетность копии в памяти.
+- [ ] Выделить операции начала и завершения build timing в `timing.py`, сохранив измерение всего настроенного вызова вместе с retry и задержками, а также обработку отмены.
+- [ ] Оставить координацию переходов состояния и работу `ScopedValues` в контексте. Вспомогательные модули принимают необходимые данные либо контекст через type-only импорт и не импортируют runner/executor.
+- [ ] Сохранить общий `RLock` и согласованность status/checkpoint: не делать снимок состояния вне существующей критической секции.
+- [ ] Проверить, что прямое изменение полей плагином отражается в последующем статусе и rollback; адаптировать тестовые часы без реальных ожиданий.
+
+### Task 5: Отделить логирование и жизненный цикл обычного запуска
+
+**Files:**
+- Modify: `cdt/runs.py`
+- Create: `cdt/run_output.py`
+- Modify: `cdt/pipeline/runner.py`
+- Create: `cdt/pipeline/lifecycle.py`
+- Modify: `tests/test_run_record_regressions.py`
+- Modify: `tests/test_pipeline_status_file.py`
+- Modify: `tests/test_runner.py`
+- Modify: `tests/test_redaction.py`
+- Modify: `tests/test_retention.py`
+
+- [ ] Перенести `_TeeStream` и `RunOutputRecorder` в `run_output.py`; оставить совместимый импорт `RunOutputRecorder` из `cdt.runs`.
+- [ ] Сохранить потоковую маскировку, thread-safe запись, восстановление stdout/stderr, идемпотентное закрытие и существующую best-effort обработку ошибок обычного логирования.
+- [ ] Выделить в `lifecycle.py` создание/повторное использование run record и владение ресурсами обычного запуска: PID, lifecycle lock, recorder, exit code и последующий auto-prune.
+- [ ] Оставить в `pipeline/runner.py` последовательную координацию подготовки, lifecycle, создания контекста, resume, executor и rollback. Вынесенный lifecycle не должен импортировать runner.
+- [ ] Сохранить различия `record_run=False`, direct, detached child и capture child: дочерние режимы не получают ресурсы владельца и не запускают повторную очистку истории.
+- [ ] Проверить порядок завершения: финальные status/exit/log до освобождения принадлежащих владельцу ресурсов и запуска retention; не заменять исходную ошибку шага ошибкой очистки.
+- [ ] Обновить тестовые spies и monkeypatch по месту новой реализации, сохранив проверки фактического владения и поведения, а не только вызовов вспомогательных функций.
+
+### Task 6: Вынести capture-оркестрацию из CLI
+
+**Files:**
+- Modify: `cdt/cli_commands/run.py`
+- Create: `cdt/capture_run.py`
+- Modify: `tests/test_foreground_run.py`
+- Modify: `tests/test_run_record_regressions.py`
+- Modify: `tests/test_orca_status.py`
+- Modify: `tests/test_retention.py`
+- Modify: `tests/test_cli.py`
+
+- [ ] Перенести создание capture-записи, сборку manifest/child argv, запуск `run_captured_child` и финализацию captured-run в `capture_run.py`.
+- [ ] Оставить в CLI parsing, проверку сочетаний флагов, production confirmation, пользовательское представление результата и Orca notifications.
+- [ ] Передавать в оркестратор явные уже проверенные параметры; возвращать результат с run id, exit code и диагностикой, не выбрасывая из него `typer.Exit`.
+- [ ] Сохранить текущие сообщения и порядок пользовательских уведомлений, `CDT_UI=verbose` только в окружении ребёнка, зеркальный status и сохранение checkpoints/artifacts при ошибке capture.
+- [ ] Сохранить правило: неполный capture не считается успешным; отсутствие terminal status не превращается в успех при нулевом process exit code.
+- [ ] Не объединять capture-supervisor и detached worker в общий новый runtime: сохранить самостоятельные контракты `cdt/foreground_run.py` и `cdt/agent_release_worker.py`.
+- [ ] Проверить ровно одну запись запуска, одного владельца блокировки и один вызов auto-prune, включая ошибки старта и прерывание.
+
+### Task 7: Закрепить границы модулей и документировать архитектуру
+
+**Files:**
+- Create: `tests/test_architecture.py`
+- Create: `docs/architecture.md`
+- Modify: `docs/plugins.md`
+- Modify: `docs/runs.md`
+- Modify: `CONTRIBUTING.md`
+
+- [ ] Добавить небольшие pytest-проверки импортов через стандартный `ast`, без новой зависимости: статические модели/условия не импортируют runtime/CLI, вспомогательные модули контекста не импортируют orchestrator, executor не импортирует config, capture-оркестратор не импортирует CLI.
+- [ ] Проверять и локальные импорты; различать type-only зависимости и runtime-зависимости. Ограничить правила конкретными установленными границами, не вводить универсальный архитектурный анализатор.
+- [ ] Документировать ответственность модулей, направление зависимостей, совместимые фасады и правила размещения новой логики.
+- [ ] Описать единственный источник состояния в `PipelineContext`, общий lock и владение ресурсами direct/capture/detached.
+- [ ] Уточнить, что поддерживаемый вход для плагинов — `cdt.sdk`, прежняя установка и формат `plugins:` не меняются, новые внутренние модули не расширяют публичный SDK.
+- [ ] Выполнить итоговую автоматизированную проверку и сборку единственного Python-пакета; убедиться, что новые модули попадают в дистрибутив.
+
+## Проверка
+
+После каждой задачи — `ruff check .` и применимые существующие pytest-наборы для изменённых областей. Тестовые точки подмены разрешено переносить; ослаблять проверяемые гарантии нельзя.
+
+Основные команды:
+
+```bash
+pytest tests/test_pipeline_config.py tests/test_pipeline_registry.py tests/test_pipeline_plan.py
+pytest tests/test_pipeline_context.py tests/test_pipeline_executor.py tests/test_pipeline_error_ux.py
+pytest tests/test_pipeline_resume.py tests/test_pipeline_status_file.py tests/test_runner.py
+pytest tests/test_run_record_regressions.py tests/test_foreground_run.py tests/test_agent_release.py tests/test_retention.py
+pytest tests/test_examples.py tests/test_steps_release.py tests/test_redaction.py tests/test_orca_status.py
+```
+
+Итог:
+
+```bash
+ruff check .
+pytest
+python -m build
+```
+
+Автоматизированные сценарии приёмки:
+
+- Старый пользовательский Python-плагин импортируется через SDK, изменяет контекст, регистрирует artifact и работает без изменений.
+- Планирование не исполняет шаги; YAML, inputs, условия, retries и timeout capabilities сохраняют прежнюю семантику.
+- Resume не повторяет завершённые побочные эффекты и сохраняет действующие отказы для несовместимого состояния.
+- Последовательные и параллельные запуски сохраняют согласованные checkpoints, включая частичное завершение ветвей.
+- Ошибки, cancellation и rollback сохраняют прежние итоговые состояния; после закрытия release rollback boundary файлы не восстанавливаются.
+- Секреты не появляются в сохранённых логах и статусах, включая границы потоковых chunks и ключи checkpoint.
+- Direct, capture и detached сохраняют существующее владение ресурсами, поддержку retention и отсутствие двойных run records.
+- CLI и self-update проходят существующие тесты; готовый дистрибутив остаётся одним `cdt-release`.
+
+Сборка подтверждает упаковку, но не поведение исполнения; runtime-гарантии проверяются pytest. Внешние публикации и реальные release pipelines для проверки не запускаются.
+
+## Критерии приёмки
+
+- CDT остаётся одним Python-пакетом с прежним способом установки.
+- Статическое описание, исполнение настроенных шагов, подготовка, resume, операции контекста, логирование и lifecycle имеют отдельные реализации без дублирования.
+- `PipelineContext`, SDK, пользовательские команды и существующие схемы данных совместимы.
+- Новые внутренние модули не образуют обратных зависимостей, запрещённых архитектурными проверками.
+- Все применимые проверки и итоговая сборка проходят.
+- Документация позволяет определить владельца состояния, ресурса или операции без изучения всей цепочки запуска.

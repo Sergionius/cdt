@@ -1371,3 +1371,41 @@ def test_conditional_skip_resume_creates_no_build_timings(tmp_path, monkeypatch)
     assert status["skipped_steps"] == ["0"]
     assert status["build_timings"] == {}
     assert not (tmp_path / "count.txt").exists()
+
+
+def test_handwritten_existing_status_json_restores_and_skips_completed_steps(tmp_path, monkeypatch):
+    """An existing status JSON written by hand (older process or version) keeps
+    driving resume: its step-id shaped completed_steps are skipped and its
+    artifacts restore without rerunning their side effects."""
+    _write_project(
+        tmp_path,
+        "      - step: demo.touch\n        with: {output: 'first.txt'}\n"
+        "      - step: demo.touch\n        with: {output: 'second.txt'}\n",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    # Hand-written legacy payload: only the fields the restore contract needs.
+    prior = tmp_path / "prior.json"
+    prior.write_text(
+        json.dumps(
+            {
+                "completed_steps": ["0"],
+                "artifacts": [],
+                "inputs": {},
+                "values_state": {"version": 1, "restorable": True, "root": {"marker": "kept"}, "groups": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "out.json"
+
+    result = runner.invoke(
+        app, ["run", "demo", "--resume-from", "1", "--resume-status-file", str(prior), "--status-file", str(output)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "first.txt").exists() is False
+    assert (tmp_path / "second.txt").read_text(encoding="utf-8") == "ran"
+    status = json.loads(output.read_text(encoding="utf-8"))
+    assert status["status"] == "success"
+    assert status["completed_steps"] == ["0", "1"]

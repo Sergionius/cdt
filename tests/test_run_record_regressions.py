@@ -55,6 +55,35 @@ def test_history_tolerates_non_utf8_run_metadata(tmp_path):
     assert list_runs(tmp_path)[0]["status"] == "unknown"
 
 
+def test_run_output_recorder_legacy_import_and_usage_contract(tmp_path):
+    """RunOutputRecorder stays importable from cdt.runs and keeps its usage
+    contract: tee into a redacted log, explicit lines, idempotent close and
+    terminal stream restoration."""
+    from cdt.redaction import SecretRedactor
+    from cdt.runs import RunOutputRecorder
+
+    assert RunOutputRecorder.__module__ == "cdt.runs"
+    assert run_configured_pipeline.__module__ == "cdt.pipeline.runner"
+    original_stdout, original_stderr = sys.stdout, sys.stderr
+    log = tmp_path / "output.log"
+    recorder = RunOutputRecorder(log, SecretRedactor.from_env({"RUN_TOKEN": "leaky-secret"}))
+
+    recorder.install()
+    print("streamed leaky-secret output")
+    sys.stderr.write("streamed leaky-secret error\n")
+    recorder.record_line("recorded leaky-secret line")
+    recorder.close()
+    recorder.close()  # idempotent
+
+    assert sys.stdout is original_stdout
+    assert sys.stderr is original_stderr
+    saved = log.read_text(encoding="utf-8")
+    assert "streamed" in saved
+    assert "recorded" in saved
+    assert "leaky-secret" not in saved
+    assert "***" in saved
+
+
 @pytest.mark.parametrize("prior", [None, "missing.json", "invalid.json"])
 def test_rejected_resume_has_terminal_run_record(tmp_path, prior):
     (tmp_path / "cdt.yaml").write_text("version: 1\npipelines:\n  test:\n    steps: []\n")
@@ -141,3 +170,57 @@ def test_detached_worker_child_does_not_reacquire_the_owner_lock(tmp_path, monke
 
     assert acquired == []  # the owner is the detached worker, not its child
     assert not supervisor.lock.exists()
+
+
+def test_record_run_false_writes_no_records_locks_or_owner_files(tmp_path, monkeypatch):
+    (tmp_path / "cdt.yaml").write_text("version: 1\npipelines:\n  test:\n    steps: []\n")
+
+    def fail(*args, **kwargs):
+        raise AssertionError("record_run=False must not touch run records")
+
+    monkeypatch.setattr(runner_module, "ensure_run", fail)
+    status_file = tmp_path / "status.json"
+
+    completed = run_configured_pipeline(tmp_path, {}, "test", record_run=False, status_file=status_file)
+
+    assert completed is None
+    assert list_runs(tmp_path) == []
+    assert not (tmp_path / ".cdt" / "runs").exists()
+    status = json.loads(status_file.read_text(encoding="utf-8"))
+    assert status["status"] == "success"
+    assert status["run_id"] is None
+
+
+def test_capture_child_reuses_existing_record_without_owner_resources(tmp_path, monkeypatch):
+    """The supervised capture child reuses the supervisor's record: exactly one
+    run record stays, and pid, exit code, lifecycle lock and the log recorder
+    remain owned by the capture supervisor, not the child."""
+    (tmp_path / "cdt.yaml").write_text("version: 1\npipelines:\n  test:\n    steps: []\n")
+    create_run(tmp_path, "test", run_id="capture-run")
+    acquired = []
+    original_acquire = runner_module.acquire_run_lock
+
+    def spy_acquire(paths, **kwargs):
+        acquired.append(paths.run_id)
+        return original_acquire(paths, **kwargs)
+
+    monkeypatch.setattr(runner_module, "acquire_run_lock", spy_acquire)
+
+    completed = run_configured_pipeline(tmp_path, {}, "test", run_id="capture-run", capture_child=True)
+
+    assert completed == "capture-run"
+    assert acquired == []  # the owner is the capture supervisor, not its child
+    records = list_runs(tmp_path)
+    assert [record["run_id"] for record in records] == ["capture-run"]
+    paths = run_paths(tmp_path, "capture-run")
+    assert not paths.pid.exists()
+    assert not paths.exit.exists()
+    assert not paths.lock.exists()
+    # create_run touches the log for the supervisor; the child installs no
+    # recorder and must not write into it.
+    assert paths.log.read_text(encoding="utf-8") == ""
+    assert read_json(paths.status)["status"] == "success"
+    # The record is free for its owner to take over after the child finished.
+    owner = acquire_run_lock(paths)
+    assert owner is not None
+    release_run_lock(owner)

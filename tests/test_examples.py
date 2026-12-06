@@ -35,6 +35,30 @@ def test_example_cdt_yaml_parses_and_validates(monkeypatch):
     assert "offline.fetch_config" in list_steps()
 
 
+def test_example_plugin_sources_import_only_public_sdk():
+    """Example plugins import CDT only through the documented SDK path."""
+    import ast
+
+    repo_root = Path(__file__).resolve().parents[1]
+    plugin_sources = [
+        repo_root / "examples" / "cdt_steps" / "offline.py",
+        repo_root / "examples" / "reusable-plugin" / "src" / "cdt_example_steps" / "__init__.py",
+    ]
+    for source in plugin_sources:
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        cdt_imports = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                cdt_imports.update(
+                    alias.name for alias in node.names if alias.name == "cdt" or alias.name.startswith("cdt.")
+                )
+            elif isinstance(node, ast.ImportFrom) and node.module and (
+                node.module == "cdt" or node.module.startswith("cdt.")
+            ):
+                cdt_imports.add(node.module)
+        assert cdt_imports == {"cdt.sdk"}, f"{source} imports {sorted(cdt_imports)}"
+
+
 def test_reusable_plugin_example_runs_in_isolated_subprocess():
     """The reusable-plugin example is checked in an isolated subprocess with a
     local import path: nothing is installed globally and no package index is

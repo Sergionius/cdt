@@ -360,6 +360,31 @@ class RecordingRunner:
         return 0
 
 
+def test_configured_step_legacy_path_and_runtime_contract(tmp_path):
+    """ConfiguredStep stays importable from cdt.pipeline.config and its run()
+    invokes the registered step with resolved options and the live context."""
+    import cdt.pipeline.config as config_module
+
+    assert ConfiguredStep is config_module.ConfiguredStep
+    calls = []
+
+    @sdk_step("demo.direct_call")
+    def direct_call(ctx, greeting: str) -> None:
+        calls.append((ctx, greeting))
+        ctx.values["greeting"] = greeting
+
+    leaf = ConfiguredStep("demo.direct_call", {"greeting": "hi-${inputs.name}"}, "0")
+    ctx = PipelineContext(cwd=tmp_path, env={}, runner=CommandRunner(), inputs={"name": "there"})
+    leaf.run(ctx)
+
+    assert len(calls) == 1
+    step_ctx, greeting = calls[0]
+    assert step_ctx is ctx
+    assert isinstance(step_ctx, PipelineContext)
+    assert greeting == "hi-there"
+    assert dict(ctx.values) == {"greeting": "hi-there"}
+
+
 def test_pipeline_inputs_declaration_is_parsed(tmp_path):
     (tmp_path / "cdt.yaml").write_text(
         "\n".join(
