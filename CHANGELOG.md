@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Nothing yet.
+- Modularize pipeline configuration, execution, preparation, resume, context operations, logging, and run lifecycle while preserving the Python SDK, CLI, persisted formats, and single-package installation.
+- Separate foreground capture orchestration from CLI presentation and add architecture boundary checks, compatibility regression tests, and contributor documentation.
+- Fix a date-dependent retention CLI test so recent records remain recent regardless of the calendar date.
 
 ## v0.11.1 - 2026-11-11
 

@@ -598,8 +598,9 @@ def test_cli_prune_confirm_updates_latest_marker_and_resolve_run(tmp_path, monke
     from cdt.cli import app
 
     monkeypatch.chdir(tmp_path)
-    old = make_run(tmp_path, "test", age_days=60)
-    fresh = make_run(tmp_path, "test", age_days=1)
+    moment = datetime.now(timezone.utc)
+    old = make_run(tmp_path, "test", started=moment - timedelta(days=60))
+    fresh = make_run(tmp_path, "test", started=moment - timedelta(days=1))
     assert latest_marker(tmp_path, "test").read_text(encoding="utf-8").strip() == fresh.run_id
 
     result = CliRunner().invoke(app, ["history", "prune", "--older-than", "30d", "--confirm", "--json"])

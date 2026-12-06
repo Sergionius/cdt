@@ -23,6 +23,7 @@ from .validation import validate_pipeline
 
 if TYPE_CHECKING:
     from .configured import ConfiguredStep
+    from .executor import ParallelStepGroup, SequentialStepGroup
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,7 @@ class PreparedPipeline:
     """
 
     inputs: dict[str, str]
-    steps: list[ConfiguredStep]
+    steps: list[ConfiguredStep | ParallelStepGroup | SequentialStepGroup]
 
 
 def prepare_pipeline(cwd: Path, name: str, inputs: Mapping[str, str] | None) -> PreparedPipeline:
