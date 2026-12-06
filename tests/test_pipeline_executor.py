@@ -1,3 +1,4 @@
+import inspect
 import json
 import sys
 import threading
@@ -57,7 +58,7 @@ def _register_build_step(name, callback, *, retry_safe=False):
 
 
 class _FakeClock:
-    """Deterministic monotonic clock substituting cdt.pipeline.context._monotonic."""
+    """Deterministic monotonic clock substituting cdt.pipeline.timing._monotonic."""
 
     def __init__(self, start=100.0):
         self.now = start
@@ -77,7 +78,7 @@ def _assert_utc(value):
 
 def test_build_leaf_timing_records_success_with_fake_clock(tmp_path, monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr("cdt.pipeline.context._monotonic", clock)
+    monkeypatch.setattr("cdt.pipeline.timing._monotonic", clock)
     events = []
 
     def body(ctx):
@@ -128,7 +129,7 @@ def test_build_leaf_timing_start_record_serializes_without_final_fields(tmp_path
 
 def test_build_leaf_timing_records_failure_without_changing_the_error(tmp_path, monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr("cdt.pipeline.context._monotonic", clock)
+    monkeypatch.setattr("cdt.pipeline.timing._monotonic", clock)
 
     @sdk_step("demo.build_broken", risk="build")
     def broken(ctx):
@@ -150,7 +151,7 @@ def test_build_leaf_timing_records_failure_without_changing_the_error(tmp_path, 
 
 def test_build_leaf_timing_records_cancellation(tmp_path, monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr("cdt.pipeline.context._monotonic", clock)
+    monkeypatch.setattr("cdt.pipeline.timing._monotonic", clock)
 
     @sdk_step("demo.build_interrupt", risk="build")
     def interrupt(ctx):
@@ -172,12 +173,12 @@ def test_build_leaf_timing_records_cancellation(tmp_path, monkeypatch):
 
 def test_build_leaf_timing_covers_retries_and_delays_in_one_record(tmp_path, monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr("cdt.pipeline.context._monotonic", clock)
+    monkeypatch.setattr("cdt.pipeline.timing._monotonic", clock)
 
     def fake_sleep(seconds):
         clock.advance(seconds)
 
-    monkeypatch.setattr("cdt.pipeline.config.time.sleep", fake_sleep)
+    monkeypatch.setattr("cdt.pipeline.configured.time.sleep", fake_sleep)
     calls = []
 
     def body(ctx):
@@ -202,7 +203,7 @@ def test_build_leaf_timing_covers_retries_and_delays_in_one_record(tmp_path, mon
 
 def test_parallel_build_leaves_get_independent_timings(tmp_path, monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr("cdt.pipeline.context._monotonic", clock)
+    monkeypatch.setattr("cdt.pipeline.timing._monotonic", clock)
     barrier = threading.Barrier(2)
 
     def make_body(amount):
@@ -293,7 +294,7 @@ def test_non_build_leaf_is_not_timed_even_inside_parallel_group(tmp_path):
 def test_retry_safe_step_retries_until_success(tmp_path, monkeypatch):
     calls = []
     sleeps = []
-    monkeypatch.setattr("cdt.pipeline.config.time.sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr("cdt.pipeline.configured.time.sleep", lambda s: sleeps.append(s))
     _register_flaky_step(calls, fail_times=1)
     ctx = PipelineContext(cwd=tmp_path, env={}, runner=CommandRunner())
     leaf = ConfiguredStep("demo.flaky", {}, "0", None, RetryPolicy(max_attempts=3, delay_seconds=1.5))
@@ -464,7 +465,7 @@ def test_condition_decisions_are_frozen_before_first_step(tmp_path):
 
 @pytest.mark.parametrize("nested", [False, True])
 def test_all_skipped_parallel_never_constructs_pool_or_runtime_step(tmp_path, monkeypatch, nested):
-    from cdt.pipeline.config import ConfiguredStep
+    from cdt.pipeline.configured import ConfiguredStep
 
     def unexpected(*args, **kwargs):
         raise AssertionError("Skipped group must not create a thread pool")
@@ -485,7 +486,7 @@ def test_all_skipped_parallel_never_constructs_pool_or_runtime_step(tmp_path, mo
 
 
 def test_mixed_sequence_skips_before_runtime_construction(tmp_path):
-    from cdt.pipeline.config import ConfiguredStep
+    from cdt.pipeline.configured import ConfiguredStep
 
     events = []
     active = RecordingStep("active", events)
@@ -494,6 +495,16 @@ def test_mixed_sequence_skips_before_runtime_construction(tmp_path):
     PipelineExecutor().run([SequentialStepGroup([skipped, active], "0")], ctx)
     assert events == ["active"]
     assert "0/0" not in ctx.completed_steps
+
+
+def test_executor_imports_condition_evaluation_from_static_module():
+    """The executor resolves step decisions through the static conditions
+    module and no longer holds a runtime dependency on the config module."""
+    import cdt.pipeline.conditions as conditions_module
+    import cdt.pipeline.executor as executor_module
+
+    assert executor_module.evaluate_condition is conditions_module.evaluate_condition
+    assert "from .config import" not in inspect.getsource(executor_module)
 
 
 class CallbackStep:

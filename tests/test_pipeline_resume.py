@@ -335,6 +335,42 @@ def test_resume_from_parallel_child_step_id_runs_only_selected_branch(tmp_path, 
     assert (tmp_path / "selected.txt").exists()
 
 
+def test_resume_from_parallel_qualified_name_id_selector_runs_selected_branch(tmp_path, monkeypatch):
+    _write_project(
+        tmp_path,
+        "\n".join(
+            [
+                "      - parallel:",
+                "          steps:",
+                "            - demo.touch: {output: skipped.txt}",
+                "            - demo.touch: {output: selected.txt}",
+            ]
+        )
+        + "\n",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    status = tmp_path / "status.json"
+    status.write_text(json.dumps({"completed_steps": [], "artifacts": []}), encoding="utf-8")
+
+    mismatch = runner.invoke(
+        app,
+        ["run", "demo", "--resume-status-file", str(status), "--resume-from", "demo.absent@0/1"],
+    )
+    assert mismatch.exit_code != 0
+    assert "Resumeselectordemo.absent@0/1doesnotmatchstep0/1demo.touch." in _compact_visible_text(mismatch.output)
+
+    result = runner.invoke(
+        app,
+        ["run", "demo", "--resume-status-file", str(status), "--resume-from", "demo.touch@0/1"],
+    )
+
+    assert result.exit_code != 0, result.output
+    assert "Complete remaining branches" in result.output
+    assert not (tmp_path / "skipped.txt").exists()
+    assert (tmp_path / "selected.txt").exists()
+
+
 def test_resume_from_nested_sequence_step_skips_prior_step_and_sibling_branch(tmp_path, monkeypatch):
     _write_project(
         tmp_path,
@@ -1371,3 +1407,41 @@ def test_conditional_skip_resume_creates_no_build_timings(tmp_path, monkeypatch)
     assert status["skipped_steps"] == ["0"]
     assert status["build_timings"] == {}
     assert not (tmp_path / "count.txt").exists()
+
+
+def test_handwritten_existing_status_json_restores_and_skips_completed_steps(tmp_path, monkeypatch):
+    """An existing status JSON written by hand (older process or version) keeps
+    driving resume: its step-id shaped completed_steps are skipped and its
+    artifacts restore without rerunning their side effects."""
+    _write_project(
+        tmp_path,
+        "      - step: demo.touch\n        with: {output: 'first.txt'}\n"
+        "      - step: demo.touch\n        with: {output: 'second.txt'}\n",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    # Hand-written legacy payload: only the fields the restore contract needs.
+    prior = tmp_path / "prior.json"
+    prior.write_text(
+        json.dumps(
+            {
+                "completed_steps": ["0"],
+                "artifacts": [],
+                "inputs": {},
+                "values_state": {"version": 1, "restorable": True, "root": {"marker": "kept"}, "groups": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "out.json"
+
+    result = runner.invoke(
+        app, ["run", "demo", "--resume-from", "1", "--resume-status-file", str(prior), "--status-file", str(output)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "first.txt").exists() is False
+    assert (tmp_path / "second.txt").read_text(encoding="utf-8") == "ran"
+    status = json.loads(output.read_text(encoding="utf-8"))
+    assert status["status"] == "success"
+    assert status["completed_steps"] == ["0", "1"]

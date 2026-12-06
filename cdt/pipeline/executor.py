@@ -7,6 +7,7 @@ from typing import Any
 import typer
 
 from ..runner import CommandExecutionError
+from .conditions import evaluate_condition
 from .context import PipelineContext
 from .step import Step
 
@@ -202,9 +203,6 @@ class PipelineExecutor:
 
 
 def _prepare_decisions(steps: Sequence[Step], ctx: PipelineContext) -> None:
-    # Import locally: config builds the executor's group types.
-    from .config import evaluate_condition
-
     ctx.step_decisions = {}
     ctx.skipped_steps = []
 

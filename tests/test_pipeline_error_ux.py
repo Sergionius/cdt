@@ -30,6 +30,21 @@ class FailingStep:
         raise typer.BadParameter("boom")
 
 
+def test_configured_step_failure_ux_matches_new_runtime_definition(tmp_path):
+    """ConfiguredStep from its new definition module (cdt.pipeline.configured)
+    is the same class as the legacy cdt.pipeline.config export and produces
+    the same readable executor failure summary."""
+    import cdt.pipeline.config as config_module
+    import cdt.pipeline.configured as configured_module
+
+    assert config_module.ConfiguredStep is configured_module.ConfiguredStep
+    register_step("demo.fail", lambda **kwargs: FailingStep())
+    ctx = PipelineContext(cwd=tmp_path, env={}, runner=CommandRunner())
+    with pytest.raises(PipelineExecutionError) as exc_info:
+        PipelineExecutor().run([configured_module.ConfiguredStep("demo.fail", {"script": "scripts/fail.py"})], ctx)
+    assert "Pipeline failed at step demo.fail." in exc_info.value.message
+
+
 class SecretFailingStep:
     name = "demo.secret_fail"
 

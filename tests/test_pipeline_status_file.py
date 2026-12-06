@@ -34,6 +34,130 @@ def test_values_checkpoint_redaction_blocks_resume(tmp_path, secret_key):
         _restore_resume_status(restored, status)
 
 
+def test_status_and_mirror_status_share_essential_fields(tmp_path):
+    from cdt.artifacts import ArtifactKind, BuildArtifact
+    from cdt.pipeline import PipelineContext
+    from cdt.runner import CommandRunner
+
+    status = tmp_path / "status.json"
+    mirror = tmp_path / "mirror-status.json"
+    artifact_path = tmp_path / "app.aab"
+    artifact_path.write_text("binary", encoding="utf-8")
+    ctx = PipelineContext(
+        cwd=tmp_path,
+        env={},
+        runner=CommandRunner(),
+        pipeline_name="demo",
+        run_id="run-1",
+        inputs={"version": "0.1.0"},
+        old_version="1.2.3+4",
+        new_version="1.2.3+5",
+        status_file=status,
+        mirror_status_file=mirror,
+    )
+    ctx.mark_status_started()
+    ctx.values["built"] = "1"
+    ctx.register_artifact("app", BuildArtifact(ArtifactKind.AAB, artifact_path, "App AAB"))
+    ctx.mark_step_started("0")
+    ctx.mark_step_completed("0")
+    ctx.mark_status_success()
+
+    payloads = [json.loads(path.read_text(encoding="utf-8")) for path in (status, mirror)]
+    essential = [
+        "schema_version",
+        "status",
+        "pipeline",
+        "run_id",
+        "current_step",
+        "completed_steps",
+        "skipped_steps",
+        "step_decisions",
+        "step_attempts",
+        "build_timings",
+        "failed_step",
+        "error",
+        "running_steps",
+        "parallel_completed",
+        "parallel_failed",
+        "artifacts",
+        "inputs",
+        "old_version",
+        "new_version",
+        "release_results",
+        "rolled_back",
+        "values_state",
+    ]
+    for payload in payloads:
+        for key in essential:
+            assert key in payload, key
+    # Only nondeterministic timestamps may differ between the two files.
+    volatile = {"started_at", "finished_at", "updated_at"}
+    for key in set(payloads[0]) - volatile:
+        assert payloads[0][key] == payloads[1][key], key
+
+    payload = payloads[0]
+    assert payload["status"] == "success"
+    assert payload["pipeline"] == "demo"
+    assert payload["run_id"] == "run-1"
+    assert payload["current_step"] is None
+    assert payload["completed_steps"] == ["0"]
+    assert payload["failed_step"] is None
+    assert payload["error"] is None
+    assert payload["inputs"] == {"version": "0.1.0"}
+    assert payload["old_version"] == "1.2.3+4"
+    assert payload["new_version"] == "1.2.3+5"
+    assert payload["release_results"] == {}
+    assert payload["rolled_back"] is False
+    assert payload["artifacts"] == [
+        {"name": "app", "path": str(artifact_path), "kind": ArtifactKind.AAB.value}
+    ]
+    checkpoint = payload["values_state"]
+    assert set(checkpoint) == {"version", "restorable", "root", "groups"}
+    assert checkpoint["version"] == 1
+    assert checkpoint["restorable"] is True
+    assert checkpoint["root"] == {"built": "1"}
+    assert checkpoint["groups"] == {}
+
+
+def test_existing_json_status_and_checkpoint_restore_into_fresh_context(tmp_path):
+    """A status JSON produced by an earlier process keeps loading: step ids,
+    values checkpoint and artifacts all restore through the legacy helpers."""
+    from cdt.artifacts import ArtifactKind, BuildArtifact
+    from cdt.pipeline import PipelineContext
+    from cdt.pipeline.runner import _restore_resume_status
+    from cdt.runner import CommandRunner
+
+    status = tmp_path / "status.json"
+    artifact_path = tmp_path / "app.ipa"
+    artifact_path.write_text("binary", encoding="utf-8")
+    ctx = PipelineContext(
+        cwd=tmp_path,
+        env={},
+        runner=CommandRunner(),
+        pipeline_name="demo",
+        values={"built": "1"},
+        status_file=status,
+    )
+    ctx.mark_status_started()
+    ctx.completed_steps.append("0")
+    ctx.register_artifact("ipa", BuildArtifact(ArtifactKind.IPA, artifact_path, "App IPA"))
+    ctx.mark_status_success()
+    saved = json.loads(status.read_text(encoding="utf-8"))
+
+    restored = PipelineContext(cwd=tmp_path, env={}, runner=CommandRunner(), pipeline_name="demo")
+    _restore_resume_status(restored, status)
+    assert restored.completed_steps == ["0"]
+    assert restored.artifacts["ipa"].path == artifact_path
+    assert restored.artifacts["ipa"].kind is ArtifactKind.IPA
+    assert dict(restored.values) == {"built": "1"}
+    assert restored.values.root == saved["values_state"]["root"]
+
+    direct = PipelineContext(cwd=tmp_path, env={}, runner=CommandRunner())
+    direct.restore_values(saved["values_state"])
+    assert dict(direct.values) == {"built": "1"}
+    assert direct.values_groups == {}
+
+
 def test_status_parallel_completion_and_checkpoint_are_one_snapshot(tmp_path):
     from cdt.pipeline import ParallelStepGroup, PipelineContext, PipelineExecutor
     from cdt.runner import CommandRunner

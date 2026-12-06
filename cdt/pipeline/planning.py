@@ -3,8 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .config import ParallelSpec, PipelineConfig, PipelineItemSpec, SequenceSpec, StepSpec, evaluate_condition
+from .conditions import evaluate_condition
 from .registry import StepMetadata, get_step_metadata
+from .specs import ParallelSpec, PipelineConfig, PipelineItemSpec, SequenceSpec, StepSpec
 from .validation import declared_inputs_payload, pipeline_names, validate_pipeline
 
 _RISK_ORDER = {

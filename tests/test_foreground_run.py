@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-import cdt.cli_commands.run as cli_module
+import cdt.capture_run as capture_module
 from cdt import retention as retention_module
 from cdt.cli import app
 from cdt.foreground_run import (
@@ -652,7 +652,7 @@ def test_capture_supervisor_holds_lifecycle_lock_until_finalization(tmp_path, mo
     monkeypatch.setattr(os, "kill", lambda pid, sig: (_ for _ in ()).throw(ProcessLookupError))
 
     observed = {}
-    original_release = cli_module.release_run_lock
+    original_release = capture_module.release_run_lock
 
     def spy_release(lock):
         if lock is not None and "run_id" not in observed:
@@ -665,7 +665,7 @@ def test_capture_supervisor_holds_lifecycle_lock_until_finalization(tmp_path, mo
             observed["skipped"] = {skip.run_id: skip.reason for skip in result.skipped}
         original_release(lock)
 
-    monkeypatch.setattr(cli_module, "release_run_lock", spy_release)
+    monkeypatch.setattr(capture_module, "release_run_lock", spy_release)
 
     result = _cli.invoke(app, ["run", "demo", "--capture-output"])
 
@@ -688,6 +688,49 @@ def test_capture_supervisor_holds_lifecycle_lock_until_finalization(tmp_path, mo
     outcome = execute_retention(tmp_path, plan)
     assert [record.run_id for record in outcome.deleted] == [runs[0]["run_id"]]
     assert not paths.root.exists()
+
+
+def test_capture_startup_failure_finalizes_one_record_and_prunes_once(tmp_path, monkeypatch):
+    """A child that never starts still yields exactly one finalized failed
+    record, a free lifecycle lock and exactly one auto-prune call."""
+    _timed_project(tmp_path, monkeypatch)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    set_experimental_flag(RUN_RETENTION, True)
+
+    calls = []
+    original = retention_module.run_auto_prune
+
+    def spy(cwd, **kwargs):
+        calls.append(dict(kwargs))
+        return original(cwd, **kwargs)
+
+    monkeypatch.setattr(retention_module, "run_auto_prune", spy)
+
+    def fail_child(*args, **kwargs):
+        raise ForegroundCaptureError("capture log open failed: permission denied")
+
+    monkeypatch.setattr(capture_module, "run_captured_child", fail_child)
+
+    result = _cli.invoke(app, ["run", "demo", "--capture-output"])
+
+    assert result.exit_code == 1
+    # Exactly one record: the supervisor's, finalized as a safe failure.
+    assert result.output.count("Run: ") == 1
+    runs = list_runs(tmp_path)
+    assert len(runs) == 1
+    assert runs[0]["status"] == "failed"
+    paths = run_paths(tmp_path, runs[0]["run_id"])
+    status = read_json(paths.status)
+    assert status["status"] == "failed"
+    assert "capture log open failed" in status["error"]
+    assert paths.exit.read_text(encoding="utf-8").strip() == "1"
+    # The supervisor released the lifecycle lock before returning.
+    owner = acquire_run_lock(paths)
+    assert owner is not None
+    release_run_lock(owner)
+    # The supervisor, not the never-started child, pruned exactly once.
+    assert len(calls) == 1
+    assert calls[0] == {"exclude_run_id": runs[0]["run_id"]}
 
 
 def _seed_old_success(root: Path, pipeline: str, *, started: datetime) -> str:

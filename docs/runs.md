@@ -61,6 +61,8 @@ Every real execution creates exactly one run record under `.cdt/runs/<run-id>/`.
 | `pid` / `exit-code` | written by the run itself | owned by the supervisor parent | owned by the detached worker |
 | Production pipelines | prompt for `--confirm <pipeline>` when omitted | prompt is impossible: pass `--confirm <pipeline>` explicitly | pass `--confirm <pipeline>` to `agent-release start` |
 
+Exactly one process owns each run record: the direct run itself, the capture supervisor, or the detached worker child. Only the owner writes the record's operational files (`pid`, `exit-code`, the per-run lifecycle lock, `output.log`), and only the owner applies the follow-up auto-retention pass — a supervised capture child and the `agent-release start` process never create a second record or prune history. The module-level ownership split is documented in [Architecture](architecture.md).
+
 Run and read the record:
 
 ```bash

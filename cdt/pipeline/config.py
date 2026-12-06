@@ -1,161 +1,66 @@
+"""YAML parsing of cdt.yaml and pipeline input handling.
+
+Owns the user-facing config surface: loading, validation of the YAML shape,
+retry/timeout policy parsing, plugin loading and ``--input`` handling. Static
+models live in ``specs.py``, conditions in ``conditions.py`` and the runtime
+configured steps in ``configured.py``; the previous names stay importable from
+here via explicit re-exports for backwards compatibility.
+"""
+
 from __future__ import annotations
 
 import importlib
 import math
-import os
 import re
-import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import typer
 
-from ..runner import supports_process_groups
-from ..versioning import _current_flutter_version
-from .context import PipelineContext
-from .executor import ParallelStepGroup, SequentialStepGroup
-from .policy import MAX_ATTEMPTS_LIMIT, MAX_DELAY_SECONDS, RetryableStepError, RetryPolicy, run_with_retry_policy
-from .registry import get_step_factory, get_step_metadata
+from .conditions import _INPUT_NAME_RE, evaluate_condition, validate_condition
+from .configured import ConfiguredStep, configured_steps, resolve_value
+from .policy import MAX_ATTEMPTS_LIMIT, MAX_DELAY_SECONDS, RetryPolicy
+from .specs import (
+    InputSpec,
+    ParallelSpec,
+    PipelineConfig,
+    PipelineItemSpec,
+    PipelineSpec,
+    SequenceSpec,
+    StepSpec,
+)
 
 try:
     import yaml
 except ModuleNotFoundError:  # pragma: no cover - exercised only without dependency installed.
     yaml = None
 
-_INTERPOLATION_RE = re.compile(r"\$\{([^}]+)\}")
-_INPUT_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+__all__ = [
+    "ConfiguredStep",
+    "InputSpec",
+    "MAX_ATTEMPTS_LIMIT",
+    "MAX_DELAY_SECONDS",
+    "ParallelSpec",
+    "PipelineConfig",
+    "PipelineItemSpec",
+    "PipelineSpec",
+    "RetryPolicy",
+    "SequenceSpec",
+    "StepSpec",
+    "configured_steps",
+    "evaluate_condition",
+    "load_pipeline_config",
+    "load_plugins",
+    "parse_pipeline_inputs",
+    "parse_retry_policy",
+    "parse_timeout_seconds",
+    "resolve_value",
+    "validate_condition",
+    "validate_pipeline_inputs",
+]
+
 _INPUT_FIELDS = {"required", "pattern"}
-
-
-@dataclass(frozen=True)
-class StepSpec:
-    name: str
-    options: dict[str, Any] = field(default_factory=dict)
-    when: dict[str, Any] | None = None
-    retry: RetryPolicy | None = None
-    timeout_seconds: float | None = None
-
-
-@dataclass(frozen=True)
-class SequenceSpec:
-    steps: list[StepSpec]
-
-
-@dataclass(frozen=True)
-class ParallelSpec:
-    steps: list[StepSpec | SequenceSpec]
-
-
-PipelineItemSpec = StepSpec | ParallelSpec | SequenceSpec
-
-
-@dataclass(frozen=True)
-class InputSpec:
-    name: str
-    required: bool = False
-    pattern: str | None = None
-
-
-@dataclass(frozen=True)
-class PipelineSpec:
-    name: str
-    steps: list[PipelineItemSpec]
-    risk: str = "standard"
-    inputs: dict[str, InputSpec] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class PipelineConfig:
-    path: Path
-    plugins: list[str]
-    pipelines: dict[str, PipelineSpec]
-
-
-@dataclass
-class ConfiguredStep:
-    name: str
-    options: dict[str, Any]
-    step_id: str | None = None
-    when: dict[str, Any] | None = None
-    retry: RetryPolicy | None = None
-    timeout_seconds: float | None = None
-
-    def run(self, ctx: PipelineContext) -> None:
-        metadata = get_step_metadata(self.name)
-        attempt_id = self.step_id or self.name
-        # Build leaves are measured around the whole configured call — option
-        # resolution, retries, retry delays and artifact registration — never
-        # around individual retry attempts.
-        timed = metadata.risk == "build"
-        if timed:
-            ctx.begin_build_timing(attempt_id, self.name)
-        outcome = "success"
-        try:
-            resolved_options = resolve_value(self.options, ctx)
-            self._inject_timeout_option(resolved_options)
-            policy = self.retry or RetryPolicy()
-            if policy.enabled:
-                # Defense in depth: validation already rejects retries for steps
-                # without the explicit retry_safe capability.
-                if not metadata.retry_safe:
-                    raise typer.BadParameter(
-                        f"Step {self.name} is not declared retry_safe; "
-                        "retry.max_attempts > 1 requires an explicit retry-safe step"
-                    )
-
-            def attempt() -> None:
-                # A fresh runtime instance per attempt: the previous instance may
-                # keep state mutated by the failed attempt.
-                step = get_step_factory(self.name)(**resolved_options)
-                step.run(ctx)
-
-            def on_retryable_failure(count: int, exc: RetryableStepError) -> None:
-                ctx.mark_step_retry(attempt_id, count, str(exc))
-
-            try:
-                run_with_retry_policy(policy, attempt, on_retryable_failure=on_retryable_failure, sleep=time.sleep)
-            except RetryableStepError as exc:
-                if policy.enabled:
-                    # Exhaustion is terminal: keep the final attempts count recorded.
-                    ctx.mark_step_retry(attempt_id, policy.max_attempts, str(exc))
-                raise
-        except KeyboardInterrupt:
-            outcome = "cancelled"
-            raise
-        except BaseException:
-            outcome = "failed"
-            raise
-        finally:
-            if timed:
-                ctx.finish_build_timing(attempt_id, outcome)
-
-    def _inject_timeout_option(self, resolved_options: dict[str, Any]) -> None:
-        """Deliver the envelope timeout into the declared native option.
-
-        Validation already rejects missing capabilities, ambiguous settings and
-        unsupported platforms; these runtime checks are defense in depth.
-        """
-        if self.timeout_seconds is None:
-            return
-        timeout_option = get_step_metadata(self.name).timeout_option
-        if not timeout_option:
-            raise typer.BadParameter(
-                f"Step {self.name} does not declare a native timeout parameter (timeout_option); "
-                "timeout_seconds requires an explicit step capability"
-            )
-        if timeout_option in resolved_options:
-            raise typer.BadParameter(
-                f"Step {self.name} received both timeout_seconds and with.{timeout_option}; "
-                "remove one to make the timeout unambiguous"
-            )
-        if not supports_process_groups():
-            raise typer.BadParameter(
-                f"timeout_seconds requires a platform with POSIX process groups; this platform ({os.name}) "
-                f"cannot guarantee process-tree termination for {self.name}"
-            )
-        resolved_options[timeout_option] = self.timeout_seconds
 
 
 def load_pipeline_config(cwd: Path, filename: str = "cdt.yaml") -> PipelineConfig:
@@ -300,52 +205,6 @@ def load_plugins(plugins: list[str]) -> None:
             raise typer.BadParameter(f"Failed to import pipeline plugin '{plugin}': {exc}") from exc
 
 
-def evaluate_condition(when: dict[str, Any] | None, inputs: Mapping[str, str] | None) -> str:
-    """Evaluate literal input conditions; None denotes an unknown input set."""
-    if when is None:
-        return "run"
-    if inputs is None:
-        return "unknown"
-    value = inputs.get(when["input"])
-    if "present" in when:
-        matches = bool(value) == when["present"]
-    elif "equals" in when:
-        matches = value is not None and value == when["equals"]
-    else:
-        matches = value is None or value != when["not_equals"]
-    return "run" if matches else "skip"
-
-
-def configured_steps(pipeline: PipelineSpec) -> list[ConfiguredStep | ParallelStepGroup | SequentialStepGroup]:
-    return [_configured_item(item, str(index)) for index, item in enumerate(pipeline.steps)]
-
-
-def _configured_item(
-    item: PipelineItemSpec,
-    step_id: str,
-) -> ConfiguredStep | ParallelStepGroup | SequentialStepGroup:
-    if isinstance(item, ParallelSpec):
-        children = [_configured_item(child, f"{step_id}/{index}") for index, child in enumerate(item.steps)]
-        return ParallelStepGroup(children, step_id=step_id)
-    if isinstance(item, SequenceSpec):
-        children = [
-            ConfiguredStep(step.name, step.options, f"{step_id}/{index}", step.when, step.retry, step.timeout_seconds)
-            for index, step in enumerate(item.steps)
-        ]
-        return SequentialStepGroup(children, step_id=step_id)
-    return ConfiguredStep(item.name, item.options, step_id, item.when, item.retry, item.timeout_seconds)
-
-
-def resolve_value(value: Any, ctx: PipelineContext) -> Any:
-    if isinstance(value, str):
-        return _INTERPOLATION_RE.sub(lambda match: str(_resolve_expression(match.group(1), ctx)), value)
-    if isinstance(value, list):
-        return [resolve_value(item, ctx) for item in value]
-    if isinstance(value, dict):
-        return {key: resolve_value(item, ctx) for key, item in value.items()}
-    return value
-
-
 def _parse_step_spec(pipeline_name: str, index: int, item: Any) -> PipelineItemSpec:
     prefix = f"Pipeline '{pipeline_name}' step #{index}"
     if isinstance(item, str):
@@ -378,26 +237,6 @@ def _parse_step_spec(pipeline_name: str, index: int, item: Any) -> PipelineItemS
             raise typer.BadParameter(f"{prefix} options must be a mapping")
         return StepSpec(name=name, options=options)
     raise typer.BadParameter(f"{prefix} must be a step name or a single-key mapping")
-
-
-def validate_condition(when: Any, inputs: Mapping[str, InputSpec] | None = None) -> None:
-    if not isinstance(when, dict):
-        raise typer.BadParameter("when must be a mapping")
-    operators = set(when) - {"input"}
-    if len(operators) != 1 or not operators <= {"equals", "not_equals", "present"}:
-        raise typer.BadParameter("when requires exactly one operator: equals, not_equals or present")
-    name = when.get("input")
-    if not isinstance(name, str) or _INPUT_NAME_RE.fullmatch(name) is None:
-        raise typer.BadParameter("when input must be an input name, without interpolation")
-    if inputs is not None and name not in inputs:
-        raise typer.BadParameter(f"when references undeclared input: {name}")
-    operator = next(iter(operators))
-    value = when[operator]
-    if operator == "present":
-        if not isinstance(value, bool):
-            raise typer.BadParameter("when present must be a boolean")
-    elif not isinstance(value, str) or "${" in value:
-        raise typer.BadParameter(f"when {operator} must be a string without interpolation")
 
 
 def parse_retry_policy(raw: Any, prefix: str) -> RetryPolicy:
@@ -470,37 +309,3 @@ def _group_steps(prefix: str, options: Any) -> list[Any]:
     if not isinstance(raw_steps, list) or not raw_steps:
         raise typer.BadParameter(f"{prefix}.steps must be a non-empty list")
     return raw_steps
-
-
-def _resolve_expression(expression: str, ctx: PipelineContext) -> str:
-    key = expression.strip()
-    if key == "ids":
-        return ", ".join(ctx.ids)
-    if key == "flutter.version":
-        return ctx.values.get("flutter.version") or _current_flutter_version(ctx.cwd)
-    if key.startswith("inputs."):
-        input_key = key.removeprefix("inputs.")
-        try:
-            return ctx.inputs[input_key]
-        except KeyError as exc:
-            raise typer.BadParameter(f"Missing pipeline input: {input_key}") from exc
-    if key.startswith("values."):
-        value_key = key.removeprefix("values.")
-        try:
-            return ctx.values[value_key]
-        except KeyError as exc:
-            raise typer.BadParameter(f"Missing pipeline value: {value_key}") from exc
-    if key.startswith("artifact."):
-        parts = key.split(".")
-        if len(parts) != 3:
-            raise typer.BadParameter(f"Invalid artifact interpolation: ${{{key}}}")
-        artifact = ctx.artifact(parts[1])
-        attr = parts[2]
-        if attr == "path":
-            return str(artifact.path)
-        if attr == "kind":
-            return str(artifact.kind.value)
-        if attr == "label":
-            return artifact.label
-        raise typer.BadParameter(f"Unknown artifact interpolation attribute: {attr}")
-    return ctx.require_env(key)

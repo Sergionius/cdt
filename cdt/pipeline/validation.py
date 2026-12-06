@@ -6,16 +6,16 @@ from difflib import get_close_matches
 from typing import Any
 
 from ..runner import supports_process_groups
-from .config import (
+from .conditions import validate_condition
+from .registry import get_step_factory, get_step_metadata, list_step_metadata, list_steps
+from .specs import (
     ParallelSpec,
     PipelineConfig,
     PipelineItemSpec,
     PipelineSpec,
     SequenceSpec,
     StepSpec,
-    validate_condition,
 )
-from .registry import get_step_factory, get_step_metadata, list_step_metadata, list_steps
 
 
 # Retries beyond a single attempt are an explicit capability declared by the

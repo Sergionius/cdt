@@ -17,6 +17,27 @@ def _compact_visible_text(output: str) -> str:
     return re.sub(r"\s+", "", visible)
 
 
+def test_planning_validation_and_preflight_import_static_definitions_directly():
+    """Static payload builders resolve spec models and condition helpers from
+    the static modules (specs, conditions), not through the YAML-parsing
+    config module."""
+    import cdt.pipeline.conditions as conditions_module
+    import cdt.pipeline.planning as planning_module
+    import cdt.pipeline.preflight as preflight_module
+    import cdt.pipeline.specs as specs_module
+    import cdt.pipeline.validation as validation_module
+
+    assert planning_module.evaluate_condition is conditions_module.evaluate_condition
+    for module in (planning_module, validation_module, preflight_module):
+        assert module.ParallelSpec is specs_module.ParallelSpec
+        assert module.SequenceSpec is specs_module.SequenceSpec
+        assert module.PipelineConfig is specs_module.PipelineConfig
+        assert module.PipelineItemSpec is specs_module.PipelineItemSpec
+    assert validation_module.validate_condition is conditions_module.validate_condition
+    assert validation_module.PipelineSpec is specs_module.PipelineSpec
+    assert validation_module.StepSpec is specs_module.StepSpec
+
+
 def test_conditional_plan_inputs_and_artifact_flow(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "cdt.yaml").write_text(

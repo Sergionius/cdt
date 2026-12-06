@@ -5,8 +5,8 @@ from pathlib import Path
 from typing import Any
 
 from ..services.webhook import ENV_KEY_RE
-from .config import ParallelSpec, PipelineConfig, PipelineItemSpec, SequenceSpec
 from .registry import get_step_metadata
+from .specs import ParallelSpec, PipelineConfig, PipelineItemSpec, SequenceSpec
 from .validation import pipeline_names, validate_pipeline
 
 

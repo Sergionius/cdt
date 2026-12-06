@@ -1,9 +1,16 @@
-import hashlib
-import json
-import time
+"""PipelineContext: single source of mutable run state and its coordination.
+
+The dataclass keeps the public plugin-facing contract unchanged: constructor,
+fields, direct read/assignment, collection mutation and methods (see
+``cdt.sdk``). Field mechanics are delegated to helper modules — ``timing``
+(build measurements), ``status`` (status payload, redaction, persistence) and
+``rollback`` (release-file snapshots) — which receive the context via a
+type-only import and never import runner or executor. State transitions, the
+shared status lock and ScopedValues coordination stay in this module.
+"""
+
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
 from threading import RLock
@@ -14,6 +21,9 @@ import typer
 from ..artifacts import BuildArtifact
 from ..redaction import SecretRedactor
 from ..runner import CommandRunner
+from .rollback import capture_file_snapshot, close_rollback_boundary, persist_snapshot, restore_snapshots
+from .status import build_status_payload, write_status_files
+from .timing import _now, begin_build_timing, finish_build_timing
 from .values import ScopedValues
 
 
@@ -118,16 +128,14 @@ class PipelineContext:
             raise typer.BadParameter(
                 f"Cannot snapshot {path}: the release rollback boundary is closed after the release commit"
             )
-        resolved = path.expanduser().resolve()
-        if not resolved.is_file():
-            raise typer.BadParameter(f"Cannot snapshot missing release file: {path}")
+        resolved, data = capture_file_snapshot(path)
         if resolved not in self._rollback_snapshots:
-            self._rollback_snapshots[resolved] = resolved.read_bytes()
-            self._persist_snapshot(resolved)
+            self._rollback_snapshots[resolved] = data
+            persist_snapshot(self.run_dir, resolved, data)
 
     def close_rollback_boundary(self) -> None:
         """Close the pre-commit rollback boundary after the release commit succeeded."""
-        self.rollback_closed = True
+        close_rollback_boundary(self)
 
     @property
     def rollback_pending(self) -> bool:
@@ -136,26 +144,9 @@ class PipelineContext:
 
     def perform_rollback(self) -> list[Path]:
         """Restore only the snapshotted release files; returns the restored paths."""
-        restored: list[Path] = []
-        for path, data in self._rollback_snapshots.items():
-            path.write_bytes(data)
-            restored.append(path)
-        self._rollback_snapshots.clear()
+        restored = restore_snapshots(self._rollback_snapshots)
         self.rolled_back = bool(restored)
         return restored
-
-    def _persist_snapshot(self, path: Path) -> None:
-        if self.run_dir is None:
-            return
-        snapshots_dir = self.run_dir / "snapshots"
-        try:
-            snapshots_dir.mkdir(parents=True, exist_ok=True)
-            target = snapshots_dir / _snapshot_name(path)
-            if not target.exists():
-                target.write_bytes(self._rollback_snapshots[path])
-        except OSError:
-            # Snapshot persistence is best-effort; the in-memory copy stays authoritative.
-            pass
 
     def artifact(self, name: str) -> BuildArtifact:
         try:
@@ -186,28 +177,12 @@ class PipelineContext:
     @_synchronized
     def begin_build_timing(self, step_id: str, name: str) -> None:
         """Start a build-leaf measurement; the monotonic start stays in memory only."""
-        self._build_timer_starts[step_id] = _monotonic()
-        self.build_timings[step_id] = {
-            "name": name,
-            "started_at": _now(),
-            "finished_at": None,
-            "duration_seconds": None,
-            "outcome": None,
-        }
-        self.write_status("running")
+        begin_build_timing(self, step_id, name)
 
     @_synchronized
     def finish_build_timing(self, step_id: str, outcome: str) -> None:
         """Finalize a build-leaf measurement without changing the step result itself."""
-        entry = self.build_timings.get(step_id)
-        if entry is None or entry["finished_at"] is not None:
-            return
-        start = self._build_timer_starts.pop(step_id, None)
-        if start is not None:
-            entry["duration_seconds"] = max(0.0, _monotonic() - start)
-        entry["finished_at"] = _now()
-        entry["outcome"] = outcome
-        self.write_status("running")
+        finish_build_timing(self, step_id, outcome)
 
     @_synchronized
     def mark_step_retry(self, step_id: str, attempts: int, error: str) -> None:
@@ -295,13 +270,6 @@ class PipelineContext:
         self.values.root = deepcopy(state["root"])
         self.values_groups = deepcopy(state["groups"])
 
-    def _redact_checkpoint(self, value):
-        if isinstance(value, dict):
-            return {self.redact(key): self._redact_checkpoint(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [self._redact_checkpoint(item) for item in value]
-        return self._redactor.redact_data(value)
-
     def values_checkpoint(self) -> dict:
         return {
             "version": 1,
@@ -314,60 +282,5 @@ class PipelineContext:
         if self.status_file is None:
             return
         with self._status_lock:
-            payload: dict[str, Any] = {
-                "schema_version": 1,
-                "values_state": self.values_checkpoint(),
-                "run_id": self.run_id,
-                "status": status,
-                "pipeline": self.pipeline_name,
-                "current_step": self.current_step,
-                "completed_steps": list(self.completed_steps),
-                "skipped_steps": list(self.skipped_steps),
-                "step_decisions": dict(self.step_decisions),
-                "step_attempts": {step_id: dict(entry) for step_id, entry in self.step_attempts.items()},
-                "build_timings": {step_id: dict(entry) for step_id, entry in self.build_timings.items()},
-                "failed_step": self.failed_step,
-                "error": self.error,
-                "running_steps": list(self.running_steps),
-                "parallel_completed": list(self.parallel_completed),
-                "parallel_failed": list(self.parallel_failed),
-                "artifacts": [artifact.to_json(name) for name, artifact in sorted(self.artifacts.items())],
-                "inputs": dict(self.inputs),
-                "old_version": self.old_version,
-                "new_version": self.new_version,
-                "release_results": dict(self.release_results),
-                "rolled_back": self.rolled_back,
-                "started_at": self.started_at,
-                "finished_at": self.finished_at,
-                "updated_at": _now(),
-            }
-            paths = [self.status_file]
-            if self.mirror_status_file is not None and self.mirror_status_file != self.status_file:
-                paths.append(self.mirror_status_file)
-            for path in paths:
-                if path is None:
-                    continue
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_name(f".{path.name}.tmp")
-                sanitized = self._redactor.redact_data(payload)
-                checkpoint = payload["values_state"]
-                # Redact keys too: arbitrary plugin keys can themselves contain secrets.
-                safe_checkpoint = self._redact_checkpoint(checkpoint)
-                safe_checkpoint["restorable"] = safe_checkpoint == checkpoint
-                sanitized["values_state"] = safe_checkpoint
-                serialized = json.dumps(sanitized, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-                tmp.write_text(serialized, encoding="utf-8")
-                tmp.replace(path)
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _monotonic() -> float:
-    return time.monotonic()
-
-
-def _snapshot_name(path: Path) -> str:
-    digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:12]
-    return f"{digest}-{path.name}"
+            payload = build_status_payload(self, status)
+            write_status_files(payload, self._redactor, self.status_file, self.mirror_status_file)

@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 import typer
 
+import cdt.pipeline
+import cdt.sdk
 from cdt.pipeline.builtins import register_builtin_steps
 from cdt.pipeline.registry import (
     ResultProduction,
@@ -368,6 +370,55 @@ def test_sdk_step_accepts_timeout_option_keyword():
         pass
 
     assert get_step_metadata("demo.timed").timeout_option == "timeout"
+
+
+def test_sdk_exports_stable_public_surface():
+    assert cdt.sdk.__all__ == [
+        "PipelineContext",
+        "ResultProduction",
+        "ResultRequirement",
+        "RetryableStepError",
+        "StepMetadata",
+        "step",
+    ]
+    for name in cdt.sdk.__all__:
+        assert hasattr(cdt.sdk, name), name
+
+
+def test_sdk_and_pipeline_expose_shared_runtime_objects_through_legacy_paths():
+    import cdt.pipeline.context
+    import cdt.pipeline.executor
+    import cdt.pipeline.registry
+    import cdt.pipeline.step
+
+    assert cdt.pipeline.__all__ == [
+        "PipelineContext",
+        "PipelineExecutor",
+        "ParallelStepGroup",
+        "SequentialStepGroup",
+        "Step",
+        "get_step_factory",
+        "list_steps",
+        "register_step",
+    ]
+    assert cdt.sdk.PipelineContext is cdt.pipeline.PipelineContext is cdt.pipeline.context.PipelineContext
+    assert cdt.sdk.step is sdk_step
+    assert cdt.pipeline.PipelineExecutor is cdt.pipeline.executor.PipelineExecutor
+    assert cdt.pipeline.ParallelStepGroup is cdt.pipeline.executor.ParallelStepGroup
+    assert cdt.pipeline.SequentialStepGroup is cdt.pipeline.executor.SequentialStepGroup
+    assert cdt.pipeline.Step is cdt.pipeline.step.Step
+    assert cdt.pipeline.register_step is cdt.pipeline.registry.register_step
+    assert cdt.pipeline.get_step_factory is cdt.pipeline.registry.get_step_factory
+    assert cdt.pipeline.list_steps is cdt.pipeline.registry.list_steps
+
+
+def test_sdk_registered_step_is_resolvable_through_pipeline_registry():
+    @sdk_step("demo.bridge")
+    def bridge(ctx) -> None:
+        return None
+
+    assert cdt.pipeline.get_step_factory("demo.bridge") is not None
+    assert "demo.bridge" in cdt.pipeline.list_steps()
 
 
 def test_sdk_step_metadata_object_keeps_timeout_option():
