@@ -11,6 +11,19 @@ A runnable example lives in [`examples/reusable-plugin/`](../examples/reusable-p
 a `src`-layout package `cdt_example_steps` with a read-only, retry-safe
 `example.check_file` step and a `cdt.yaml` that uses it.
 
+## Stable plugin surface
+
+The supported input surface for plugins is `cdt.sdk`: the `@step` decorator,
+`StepMetadata` and the related metadata types, `RetryableStepError`, and the
+`PipelineContext` instance your steps receive. CDT's other internal modules are
+implementation details — internal refactors (new modules such as
+`specs`/`configured`/`lifecycle`, moved internals) do not extend or replace the
+plugin API, and code that only imports `cdt.sdk` keeps working unchanged.
+
+Installation and configuration do not change with these refactors either:
+plugins are installed the same way (pipx inject, pip, or `PYTHONPATH`), and the
+`plugins:` list format in `cdt.yaml` stays as documented below.
+
 ## Writing a plugin package
 
 Steps are declared with the `@step` decorator from `cdt.sdk`, with explicit

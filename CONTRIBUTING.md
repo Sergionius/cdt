@@ -23,6 +23,10 @@ Run before opening a pull request:
 
 Changes to the CLI should include tests for both readable human output and structured JSON where applicable. Release execution changes should cover failure, interruption, status persistence, and production confirmation.
 
+## Architecture
+
+The pipeline implementation is split into modules with explicit responsibilities and one-way dependencies; [docs/architecture.md](docs/architecture.md) maps each area to its owning module and states where new logic belongs. `pytest tests/test_architecture.py` enforces the established import boundaries: static description stays independent of runtime and CLI, context helper modules stay independent of the orchestrator, the executor never imports the YAML config module, and capture orchestration stays independent of the CLI and pipeline. Place new code below the layer that needs it and do not introduce back-edges.
+
 ## Design expectations
 
 - Keep `cdt run <pipeline>` simple for direct human use.
