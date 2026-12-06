@@ -194,13 +194,24 @@
 - Modify: `tests/test_retention.py`
 - Modify: `tests/test_cli.py`
 
-- [ ] Перенести создание capture-записи, сборку manifest/child argv, запуск `run_captured_child` и финализацию captured-run в `capture_run.py`.
-- [ ] Оставить в CLI parsing, проверку сочетаний флагов, production confirmation, пользовательское представление результата и Orca notifications.
-- [ ] Передавать в оркестратор явные уже проверенные параметры; возвращать результат с run id, exit code и диагностикой, не выбрасывая из него `typer.Exit`.
-- [ ] Сохранить текущие сообщения и порядок пользовательских уведомлений, `CDT_UI=verbose` только в окружении ребёнка, зеркальный status и сохранение checkpoints/artifacts при ошибке capture.
-- [ ] Сохранить правило: неполный capture не считается успешным; отсутствие terminal status не превращается в успех при нулевом process exit code.
-- [ ] Не объединять capture-supervisor и detached worker в общий новый runtime: сохранить самостоятельные контракты `cdt/foreground_run.py` и `cdt/agent_release_worker.py`.
-- [ ] Проверить ровно одну запись запуска, одного владельца блокировки и один вызов auto-prune, включая ошибки старта и прерывание.
+- [x] Перенести создание capture-записи, сборку manifest/child argv, запуск `run_captured_child` и финализацию captured-run в `capture_run.py`.
+- [x] Оставить в CLI parsing, проверку сочетаний флагов, production confirmation, пользовательское представление результата и Orca notifications.
+- [x] Передавать в оркестратор явные уже проверенные параметры; возвращать результат с run id, exit code и диагностикой, не выбрасывая из него `typer.Exit`.
+- [x] Сохранить текущие сообщения и порядок пользовательских уведомлений, `CDT_UI=verbose` только в окружении ребёнка, зеркальный status и сохранение checkpoints/artifacts при ошибке capture.
+- [x] Сохранить правило: неполный capture не считается успешным; отсутствие terminal status не превращается в успех при нулевом process exit code.
+- [x] Не объединять capture-supervisor и detached worker в общий новый runtime: сохранить самостоятельные контракты `cdt/foreground_run.py` и `cdt/agent_release_worker.py`.
+- [x] Проверить ровно одну запись запуска, одного владельца блокировки и один вызов auto-prune, включая ошибки старта и прерывание.
+
+### Execution Notes
+
+Задача 6 выполнена.
+
+- `cdt/capture_run.py`: `run_captured_pipeline()` (создание capture-записи через `create_run`, PID-файл супервизора, lifecycle lock под project lock, сборка manifest-команды и child argv через перенесённые `_capture_manifest_command`/`_capture_child_args`/`_capture_flags`, запуск ребёнка `run_captured_child(build_child_command(...))` с `CDT_UI=verbose` только в окружении ребёнка) и `_finalize_captured_run`/`_terminal_exit_code` перенесены дословно; в `finally` — освобождение lifecycle lock, ровно один auto-prune. Новый frozen dataclass `CapturedRunOutcome` (run id, exit code, error, warning) и `_CAPTURE_CHILD_FLAG`/`_TERMINAL_RUN_STATUSES` живут в `capture_run.py`; `typer.Exit` из оркестратора не поднимается. `capture_run.py` не импортирует CLI и pipeline (проверено AST-скриптом; постоянная архитектурная проверка — задача 7).
+- `cdt/cli_commands/run.py`: остались parsing, `_validate_capture_flags`, проверки inputs и production confirmation (включая captured-специфичное правило о недопустимости промптов), preflight `require_posix_capture()` (оставлен в CLI, чтобы сбой платформы по-прежнему не создавал записи и не эмитил Orca-события; monkeypatch-цель `cdt.cli_commands.run.require_posix_capture` в `test_cli.py` не переехала), Orca notifications (`working` → `done`), и пользовательское представление: `Error: …` → `Warning: …` → `Run: …` → Orca `done` — прежний порядок сохранён, включая `Run:` до Orca `done` и «Run: » ровно один раз.
+- Сохранены без изменения: правило «неполный capture — не успех» (capture_problems дают exit code 1 и понижают child-success), «нет terminal status — не успех при нулевом exit code», зеркальный status-файл, сохранение checkpoints/artifacts/completed_steps при ошибке capture, 128+signal-код через `_terminal_exit_code`.
+- Контракты `cdt/foreground_run.py` и `cdt/agent_release_worker.py` не менялись и не объединялись; `agent_release_worker` не импортирует capture-модули.
+- Тесты: в `test_foreground_run.py` spy `release_run_lock` переведён на новое место определения `cdt.capture_run` (бывший `cdt.cli_commands.run`); в `test_cli.py` три импорта `_finalize_captured_run` переведены на `cdt.capture_run`; добавлен `test_capture_startup_failure_finalizes_one_record_and_prunes_once` (ошибка старта ребёнка после создания записи: ровно одна финализированная failed-запись, exit code 1, свободный lifecycle lock, ровно один auto-prune с `exclude_run_id`). `test_orca_status.py`, `test_retention.py` и `test_run_record_regressions.py` изменений не потребовали: Orca-события остались в CLI, `spy_auto_prune` патчит `retention.run_auto_prune` независимо от места вызова, capture-child тесты идут через runner, а не CLI-internals. Прерывание покрывают существующие проверки: `test_capture_cancellation_lets_child_clean_up_then_exits`, `test_capture_escalates_to_kill_when_child_ignores_signals` (уровень foreground_run) и `test_capture_output_restores_terminal_signal_handlers` (CLI-уровень).
+- Валидация: `ruff check .` — проходит; `pytest tests/test_foreground_run.py` — 25 passed; `pytest tests/test_cli.py tests/test_orca_status.py` — 53 passed; `pytest tests/test_run_record_regressions.py tests/test_agent_release.py tests/test_retention.py` — 99 passed, 1 failed; `pytest tests/test_examples.py tests/test_steps_release.py tests/test_redaction.py` — без изменений; полный `pytest` — 1467 passed, 1 failed. Единственный отказ — `tests/test_retention.py::test_cli_prune_confirm_updates_latest_marker_and_resolve_run`: известный пре-существующий сбой (совпадение суффиксов run id в одну секунду), воспроизведён с тем же стеком на чистом pre-task HEAD `ca90093` (`git stash` + повторный прогон), вне изменённых областей; регрессии от этой задачи нет.
 
 ### Task 7: Закрепить границы модулей и документировать архитектуру
 
