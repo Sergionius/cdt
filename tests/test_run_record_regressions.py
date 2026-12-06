@@ -7,8 +7,9 @@ from pathlib import Path
 import pytest
 import typer
 
-import cdt.pipeline.runner as runner_module
+import cdt.pipeline.lifecycle as lifecycle_module
 import cdt.runs as runs_module
+from cdt.pipeline.executor import PipelineExecutionError
 from cdt.pipeline.runner import run_configured_pipeline
 from cdt.retention import build_retention_plan, execute_retention
 from cdt.runs import acquire_run_lock, create_run, list_runs, read_json, release_run_lock, resolve_run, run_paths
@@ -60,9 +61,11 @@ def test_run_output_recorder_legacy_import_and_usage_contract(tmp_path):
     contract: tee into a redacted log, explicit lines, idempotent close and
     terminal stream restoration."""
     from cdt.redaction import SecretRedactor
+    from cdt.run_output import RunOutputRecorder as MovedRunOutputRecorder
     from cdt.runs import RunOutputRecorder
 
-    assert RunOutputRecorder.__module__ == "cdt.runs"
+    assert RunOutputRecorder.__module__ == "cdt.run_output"
+    assert RunOutputRecorder is MovedRunOutputRecorder
     assert run_configured_pipeline.__module__ == "cdt.pipeline.runner"
     original_stdout, original_stderr = sys.stdout, sys.stderr
     log = tmp_path / "output.log"
@@ -92,7 +95,10 @@ def test_rejected_resume_has_terminal_run_record(tmp_path, prior):
 
     with pytest.raises(typer.BadParameter):
         run_configured_pipeline(
-            tmp_path, {}, "test", skip_completed=True,
+            tmp_path,
+            {},
+            "test",
+            skip_completed=True,
             resume_status_file=tmp_path / prior if prior else None,
         )
 
@@ -118,7 +124,7 @@ def test_direct_run_owns_lifecycle_lock_until_record_is_final(tmp_path, monkeypa
     monkeypatch.setattr(os, "kill", lambda pid, signal: (_ for _ in ()).throw(ProcessLookupError))
 
     observed = {}
-    original_release = runner_module.release_run_lock
+    original_release = lifecycle_module.release_run_lock
 
     def spy_release(lock):
         if lock is not None and "run_id" not in observed:
@@ -131,7 +137,7 @@ def test_direct_run_owns_lifecycle_lock_until_record_is_final(tmp_path, monkeypa
             observed["skipped"] = {skip.run_id: skip.reason for skip in result.skipped}
         original_release(lock)
 
-    monkeypatch.setattr(runner_module, "release_run_lock", spy_release)
+    monkeypatch.setattr(lifecycle_module, "release_run_lock", spy_release)
 
     completed = run_configured_pipeline(tmp_path, {}, "test")
 
@@ -158,13 +164,13 @@ def test_detached_worker_child_does_not_reacquire_the_owner_lock(tmp_path, monke
     (tmp_path / "cdt.yaml").write_text("version: 1\npipelines:\n  test:\n    steps: []\n")
     supervisor = create_run(tmp_path, "test", run_id="detached-run", detached=True)
     acquired = []
-    original_acquire = runner_module.acquire_run_lock
+    original_acquire = lifecycle_module.acquire_run_lock
 
     def spy_acquire(paths, **kwargs):
         acquired.append(paths.run_id)
         return original_acquire(paths, **kwargs)
 
-    monkeypatch.setattr(runner_module, "acquire_run_lock", spy_acquire)
+    monkeypatch.setattr(lifecycle_module, "acquire_run_lock", spy_acquire)
 
     run_configured_pipeline(tmp_path, {}, "test", run_id="detached-run", detached=True)
 
@@ -178,7 +184,7 @@ def test_record_run_false_writes_no_records_locks_or_owner_files(tmp_path, monke
     def fail(*args, **kwargs):
         raise AssertionError("record_run=False must not touch run records")
 
-    monkeypatch.setattr(runner_module, "ensure_run", fail)
+    monkeypatch.setattr(lifecycle_module, "ensure_run", fail)
     status_file = tmp_path / "status.json"
 
     completed = run_configured_pipeline(tmp_path, {}, "test", record_run=False, status_file=status_file)
@@ -198,13 +204,13 @@ def test_capture_child_reuses_existing_record_without_owner_resources(tmp_path, 
     (tmp_path / "cdt.yaml").write_text("version: 1\npipelines:\n  test:\n    steps: []\n")
     create_run(tmp_path, "test", run_id="capture-run")
     acquired = []
-    original_acquire = runner_module.acquire_run_lock
+    original_acquire = lifecycle_module.acquire_run_lock
 
     def spy_acquire(paths, **kwargs):
         acquired.append(paths.run_id)
         return original_acquire(paths, **kwargs)
 
-    monkeypatch.setattr(runner_module, "acquire_run_lock", spy_acquire)
+    monkeypatch.setattr(lifecycle_module, "acquire_run_lock", spy_acquire)
 
     completed = run_configured_pipeline(tmp_path, {}, "test", run_id="capture-run", capture_child=True)
 
@@ -222,5 +228,58 @@ def test_capture_child_reuses_existing_record_without_owner_resources(tmp_path, 
     assert read_json(paths.status)["status"] == "success"
     # The record is free for its owner to take over after the child finished.
     owner = acquire_run_lock(paths)
+    assert owner is not None
+    release_run_lock(owner)
+
+
+def test_direct_run_finalizes_status_exit_and_log_before_releasing_owner_resources(tmp_path, monkeypatch):
+    """A failing direct run writes the final status, exit code and terminal log
+    line while still holding its lifecycle lock, then releases the owner's
+    resources; the original step error — never a cleanup error — propagates."""
+    package = tmp_path / "cdt_steps"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "demo.py").write_text(
+        "import typer\nfrom cdt.sdk import step\n\n@step('demo.fail')\ndef fail(ctx):\n"
+        "    raise typer.BadParameter('boom')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "cdt.yaml").write_text(
+        "version: 1\nplugins:\n  - cdt_steps.demo\npipelines:\n  test:\n    steps:\n      - step: demo.fail\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    observed = {}
+    original_release = lifecycle_module.release_run_lock
+
+    def spy_release(lock):
+        if lock is not None and "exit" not in observed:
+            run_dir = Path(lock.lock_file).parent
+            observed["status"] = read_json(run_dir / "status.json")
+            observed["exit"] = (run_dir / "exit-code").read_text(encoding="utf-8")
+            observed["log"] = (run_dir / "output.log").read_text(encoding="utf-8")
+        original_release(lock)
+
+    monkeypatch.setattr(lifecycle_module, "release_run_lock", spy_release)
+
+    try:
+        with pytest.raises(PipelineExecutionError, match="boom"):
+            run_configured_pipeline(tmp_path, {}, "test")
+    finally:
+        sys.modules.pop("cdt_steps.demo", None)
+        sys.modules.pop("cdt_steps", None)
+
+    # Final status, exit code and terminal log line were already on disk while
+    # the owner still held the lifecycle lock (retention sees a final record).
+    assert observed["status"]["status"] == "failed"
+    assert observed["status"]["finished_at"]
+    assert observed["exit"] == "1\n"
+    assert "Pipeline failed at step" in observed["log"]
+    assert "boom" in observed["log"]
+    # After the release the record is free for a new owner.
+    completed = list_runs(tmp_path)[0]["run_id"]
+    owner = acquire_run_lock(run_paths(tmp_path, completed))
     assert owner is not None
     release_run_lock(owner)

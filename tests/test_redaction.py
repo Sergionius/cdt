@@ -16,8 +16,9 @@ import cdt.steps.google_play as google_play_step
 from cdt.cli import app
 from cdt.pipeline.context import PipelineContext
 from cdt.redaction import SecretRedactor, StreamingRedactor
+from cdt.run_output import RunOutputRecorder
 from cdt.runner import CommandRunner
-from cdt.runs import RunOutputRecorder, list_runs, read_json, run_paths
+from cdt.runs import list_runs, read_json, run_paths
 from cdt.services.google_play import (
     STAGE_EDIT_COMMIT,
     STAGE_TRACK_GET,
