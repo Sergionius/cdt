@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -177,3 +178,50 @@ def test_resolve_value_missing_input_errors_clearly(tmp_path):
 
     with pytest.raises(typer.BadParameter, match="Missing pipeline input: version"):
         resolve_value("${inputs.version}", ctx)
+
+
+def test_plugin_field_mutations_are_reflected_in_status_and_rollback(tmp_path):
+    """Direct public-field mutation by a plugin step lands in the next status
+    payload and in rollback bookkeeping on the same live context instance."""
+    target = tmp_path / "release-file.txt"
+    target.write_text("original", encoding="utf-8")
+    status = tmp_path / "status.json"
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    ctx = PipelineContext(cwd=tmp_path, env={}, runner=CommandRunner(), run_dir=run_dir, status_file=status)
+
+    # What a custom step may do without any context API beyond public fields.
+    ctx.old_version = "1.2.3+4"
+    ctx.completed_steps.append("hand-written")
+    ctx.register_rollback_file(target)
+    target.write_text("modified", encoding="utf-8")
+
+    ctx.write_status("running")
+    payload = json.loads(status.read_text(encoding="utf-8"))
+    assert payload["old_version"] == "1.2.3+4"
+    assert payload["completed_steps"] == ["hand-written"]
+    assert payload["rolled_back"] is False
+
+    # The on-disk snapshot copy is best-effort but written next to the run.
+    snapshot_files = list((run_dir / "snapshots").iterdir())
+    assert len(snapshot_files) == 1
+    assert snapshot_files[0].name.endswith("release-file.txt")
+    assert snapshot_files[0].read_bytes() == b"original"
+
+    restored = ctx.perform_rollback()
+    assert restored == [target.resolve()]
+    assert target.read_text(encoding="utf-8") == "original"
+    assert ctx.rolled_back is True
+    assert not ctx.rollback_pending
+
+    ctx.write_status("failed")
+    assert json.loads(status.read_text(encoding="utf-8"))["rolled_back"] is True
+
+
+def test_register_rollback_file_rejects_missing_file(tmp_path):
+    ctx = _ctx(tmp_path)
+
+    with pytest.raises(typer.BadParameter, match="Cannot snapshot missing release file"):
+        ctx.register_rollback_file(tmp_path / "absent.txt")
+    assert ctx._rollback_snapshots == {}
+    assert not ctx.rollback_pending

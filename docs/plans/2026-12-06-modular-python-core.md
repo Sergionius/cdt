@@ -132,14 +132,25 @@
 - Modify: `tests/test_runner.py`
 - Modify: `tests/test_steps_release.py`
 
-- [ ] Сохранить `PipelineContext` как dataclass-фасад с прежними полями, сигнатурами и единственным источником изменяемого состояния. Не вводить вторые копии artifacts, timing, rollback или checkpoint.
-- [ ] Выделить построение status payload, безопасную сериализацию и атомарную запись основного и зеркального status в `status.py`.
-- [ ] Сохранить рекурсивную маскировку ключей checkpoint и правило `restorable=False` при изменении его содержимого redactor.
-- [ ] Выделить операции snapshot, именования и сохранения файлов, закрытия rollback boundary и восстановления в `rollback.py`; сохранить best-effort запись snapshot на диск и авторитетность копии в памяти.
-- [ ] Выделить операции начала и завершения build timing в `timing.py`, сохранив измерение всего настроенного вызова вместе с retry и задержками, а также обработку отмены.
-- [ ] Оставить координацию переходов состояния и работу `ScopedValues` в контексте. Вспомогательные модули принимают необходимые данные либо контекст через type-only импорт и не импортируют runner/executor.
-- [ ] Сохранить общий `RLock` и согласованность status/checkpoint: не делать снимок состояния вне существующей критической секции.
-- [ ] Проверить, что прямое изменение полей плагином отражается в последующем статусе и rollback; адаптировать тестовые часы без реальных ожиданий.
+- [x] Сохранить `PipelineContext` как dataclass-фасад с прежними полями, сигнатурами и единственным источником изменяемого состояния. Не вводить вторые копии artifacts, timing, rollback или checkpoint.
+- [x] Выделить построение status payload, безопасную сериализацию и атомарную запись основного и зеркального status в `status.py`.
+- [x] Сохранить рекурсивную маскировку ключей checkpoint и правило `restorable=False` при изменении его содержимого redactor.
+- [x] Выделить операции snapshot, именования и сохранения файлов, закрытия rollback boundary и восстановления в `rollback.py`; сохранить best-effort запись snapshot на диск и авторитетность копии в памяти.
+- [x] Выделить операции начала и завершения build timing в `timing.py`, сохранив измерение всего настроенного вызова вместе с retry и задержками, а также обработку отмены.
+- [x] Оставить координацию переходов состояния и работу `ScopedValues` в контексте. Вспомогательные модули принимают необходимые данные либо контекст через type-only импорт и не импортируют runner/executor.
+- [x] Сохранить общий `RLock` и согласованность status/checkpoint: не делать снимок состояния вне существующей критической секции.
+- [x] Проверить, что прямое изменение полей плагином отражается в последующем статусе и rollback; адаптировать тестовые часы без реальных ожиданий.
+
+### Execution Notes
+
+Задача 4 выполнена.
+
+- `cdt/pipeline/timing.py`: `_now()`/`_monotonic()` (единственное определение, используется также контекстом и `status.py`) и операции `begin_build_timing`/`finish_build_timing` над живым контекстом. Контекст остаётся координатором: публичные методы обёрнуты `@_synchronized`, механика делегирована; call sites в `configured.py` не менялись, измерение по-прежнему охватывает весь настроенный вызов с retry/задержками и различает success/failed/cancelled.
+- `cdt/pipeline/status.py`: `build_status_payload` (прежний набор полей payload), `_redact_checkpoint` + `sanitize_status_payload` (рекурсивная маскировка значений и ключей checkpoint, правило `restorable=False` при изменении содержимого), `write_status_files` (сериализация один раз, атомарная запись tmp→replace в основной и зеркальный файлы). `values_checkpoint()` остался в контексте (ScopedValues). payload строится только внутри `with self._status_lock` в `write_status`.
+- `cdt/pipeline/rollback.py`: `snapshot_name` (бывший `_snapshot_name`), `capture_file_snapshot` (resolve, проверка существования с прежним сообщением, чтение байт), `persist_snapshot` (бывший `_persist_snapshot`, best-effort с проглатыванием OSError), `restore_snapshots` (запись байт, очистка реестра), `close_rollback_boundary` (флаг на контексте — единственный источник состояния). Реестр `_rollback_snapshots` остался полем контекста, копия в памяти авторитетна.
+- Границы: вспомогательные модули импортируют контекст только под `TYPE_CHECKING` и не импортируют runner/executor/CLI (проверено AST-скриптом; архитектурные pytest-проверки запланированы задачей 7). `PipelineContext` сохранил все поля, сигнатуры, сообщения об ошибках и identity `cdt.sdk.PipelineContext is cdt.pipeline.context.PipelineContext` (тест реестра). Вторых копий artifacts/timing/rollback/checkpoint нет.
+- Тесты: точки подмены часов `cdt.pipeline.context._monotonic` → `cdt.pipeline.timing._monotonic` в `test_pipeline_executor.py` (5 мест); в `test_pipeline_context.py` добавлены `test_plugin_field_mutations_are_reflected_in_status_and_rollback` (прямые мутации полей → payload статуса и rollback, включая best-effort snapshot в `<run_dir>/snapshots` — путь ранее не покрыт) и `test_register_rollback_file_rejects_missing_file`. `test_pipeline_resume.py`, `test_pipeline_status_file.py`, `test_runner.py`, `test_steps_release.py` изменений не потребовали (публичный контракт и monkeypatch-цели runner не переезжали).
+- Валидация: `ruff check .` и `ruff format --check` — проходят; `pytest tests/test_pipeline_context.py tests/test_pipeline_executor.py tests/test_pipeline_error_ux.py` — 79 passed; `pytest tests/test_pipeline_resume.py tests/test_pipeline_status_file.py tests/test_runner.py` — 75 passed; `pytest tests/test_pipeline_config.py tests/test_pipeline_registry.py tests/test_pipeline_plan.py` — 165 passed; `pytest tests/test_examples.py tests/test_steps_release.py tests/test_redaction.py tests/test_orca_status.py` — 67 passed; полный `pytest` — 1465 passed, 1 failed (`tests/test_retention.py::test_cli_prune_confirm_updates_latest_marker_and_resolve_run`). Отказ воспроизведён на коммите до задачи `5c0aaab` с изменениями задачи в стеше — тот же известный пре-существующий сбой (совпадение суффиксов run id в одну секунду), вне изменённых областей; регрессии от этой задачи нет.
 
 ### Task 5: Отделить логирование и жизненный цикл обычного запуска
 

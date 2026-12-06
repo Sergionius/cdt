@@ -58,7 +58,7 @@ def _register_build_step(name, callback, *, retry_safe=False):
 
 
 class _FakeClock:
-    """Deterministic monotonic clock substituting cdt.pipeline.context._monotonic."""
+    """Deterministic monotonic clock substituting cdt.pipeline.timing._monotonic."""
 
     def __init__(self, start=100.0):
         self.now = start
@@ -78,7 +78,7 @@ def _assert_utc(value):
 
 def test_build_leaf_timing_records_success_with_fake_clock(tmp_path, monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr("cdt.pipeline.context._monotonic", clock)
+    monkeypatch.setattr("cdt.pipeline.timing._monotonic", clock)
     events = []
 
     def body(ctx):
@@ -129,7 +129,7 @@ def test_build_leaf_timing_start_record_serializes_without_final_fields(tmp_path
 
 def test_build_leaf_timing_records_failure_without_changing_the_error(tmp_path, monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr("cdt.pipeline.context._monotonic", clock)
+    monkeypatch.setattr("cdt.pipeline.timing._monotonic", clock)
 
     @sdk_step("demo.build_broken", risk="build")
     def broken(ctx):
@@ -151,7 +151,7 @@ def test_build_leaf_timing_records_failure_without_changing_the_error(tmp_path, 
 
 def test_build_leaf_timing_records_cancellation(tmp_path, monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr("cdt.pipeline.context._monotonic", clock)
+    monkeypatch.setattr("cdt.pipeline.timing._monotonic", clock)
 
     @sdk_step("demo.build_interrupt", risk="build")
     def interrupt(ctx):
@@ -173,7 +173,7 @@ def test_build_leaf_timing_records_cancellation(tmp_path, monkeypatch):
 
 def test_build_leaf_timing_covers_retries_and_delays_in_one_record(tmp_path, monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr("cdt.pipeline.context._monotonic", clock)
+    monkeypatch.setattr("cdt.pipeline.timing._monotonic", clock)
 
     def fake_sleep(seconds):
         clock.advance(seconds)
@@ -203,7 +203,7 @@ def test_build_leaf_timing_covers_retries_and_delays_in_one_record(tmp_path, mon
 
 def test_parallel_build_leaves_get_independent_timings(tmp_path, monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr("cdt.pipeline.context._monotonic", clock)
+    monkeypatch.setattr("cdt.pipeline.timing._monotonic", clock)
     barrier = threading.Barrier(2)
 
     def make_body(amount):
