@@ -458,3 +458,86 @@ def test_run_configured_pipeline_keeps_release_files_after_success(tmp_path, mon
     assert payload["status"] == "success"
     assert payload["rolled_back"] is False
     assert payload["new_version"] == "0.5.2"
+
+
+def test_prepare_pipeline_returns_typed_result_without_side_effects(tmp_path, monkeypatch):
+    from cdt.pipeline.preparation import PreparedPipeline, prepare_pipeline
+
+    package = tmp_path / "cdt_steps"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "resume.py").write_text(
+        "\n".join(
+            [
+                "from cdt.sdk import step",
+                "",
+                "@step('demo.touch')",
+                "def touch(ctx, output: str):",
+                "    path = ctx.cwd / output",
+                "    path.write_text('ran', encoding='utf-8')",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    # Present on disk but never listed under plugins: preparation must not
+    # discover it automatically.
+    (package / "autoplug.py").write_text("AUTO_DISCOVERED = True\n", encoding="utf-8")
+    (tmp_path / "cdt.yaml").write_text(
+        "\n".join(
+            [
+                "version: 1",
+                "plugins:",
+                "  - cdt_steps.resume",
+                "pipelines:",
+                "  demo:",
+                "    steps:",
+                "      - demo.touch: {output: out.txt}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    prepared = prepare_pipeline(tmp_path, "demo", None)
+
+    assert isinstance(prepared, PreparedPipeline)
+    assert prepared.inputs == {}
+    assert [step.name for step in prepared.steps] == ["demo.touch"]
+    # Preparation builds the runtime tree but never executes it.
+    assert not (tmp_path / "out.txt").exists()
+    # Preparation never creates a run record.
+    assert not (tmp_path / ".cdt" / "runs").exists()
+    assert "cdt_steps.autoplug" not in sys.modules
+
+
+def test_prepare_pipeline_rejects_unknown_pipeline_and_bad_inputs_before_any_run_record(tmp_path, monkeypatch):
+    from cdt.pipeline.preparation import prepare_pipeline
+
+    (tmp_path / "cdt.yaml").write_text(
+        "\n".join(
+            [
+                "version: 1",
+                "pipelines:",
+                "  demo:",
+                "    inputs:",
+                "      version: {required: true}",
+                "    steps:",
+                "      - hook.python_script: {script: 'pass'}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(typer.BadParameter, match="Unknown pipeline: missing"):
+        prepare_pipeline(tmp_path, "missing", None)
+    with pytest.raises(typer.BadParameter, match="Missing required pipeline input"):
+        prepare_pipeline(tmp_path, "demo", {})
+    with pytest.raises(typer.BadParameter, match="Unknown pipeline input"):
+        prepare_pipeline(tmp_path, "demo", {"version": "0.1.0", "wrong": "x"})
+    # Validation failures happen before any run record would be created.
+    assert not (tmp_path / ".cdt" / "runs").exists()

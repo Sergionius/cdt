@@ -100,12 +100,23 @@
 - Modify: `tests/test_runner.py`
 - Modify: `tests/test_pipeline_error_ux.py`
 
-- [ ] Выделить подготовку: загрузка конфигурации, регистрация встроенных шагов, импорт явно указанных плагинов, выбор пайплайна, validation, проверка inputs и построение runtime-дерева.
-- [ ] Возвращать из подготовки небольшой типизированный результат с необходимыми runner данными; не создавать записи запусков, не запускать шаги и не добавлять автоматическое обнаружение плагинов.
-- [ ] Перенести разрешение resume selector, обход дерева, загрузку resume JSON и проверки восстановленных inputs, step id, artifacts и values checkpoint в `resume.py`.
-- [ ] Сохранить существующий порядок проверок и точку восстановления относительно создания записи запуска: ошибки resume должны по-прежнему получать текущие статус и диагностику.
-- [ ] Сохранить сигнатуру `run_configured_pipeline()` и используемую тестами совместимую обёртку `_restore_resume_status()`.
-- [ ] Проверить неоднозначные имена шагов, селекторы `name@id`, отсутствующие artifacts, несовпадение inputs, непригодный после redaction checkpoint и частично завершённые параллельные группы.
+- [x] Выделить подготовку: загрузка конфигурации, регистрация встроенных шагов, импорт явно указанных плагинов, выбор пайплайна, validation, проверка inputs и построение runtime-дерева.
+- [x] Возвращать из подготовки небольшой типизированный результат с необходимыми runner данными; не создавать записи запусков, не запускать шаги и не добавлять автоматическое обнаружение плагинов.
+- [x] Перенести разрешение resume selector, обход дерева, загрузку resume JSON и проверки восстановленных inputs, step id, artifacts и values checkpoint в `resume.py`.
+- [x] Сохранить существующий порядок проверок и точку восстановления относительно создания записи запуска: ошибки resume должны по-прежнему получать текущие статус и диагностику.
+- [x] Сохранить сигнатуру `run_configured_pipeline()` и используемую тестами совместимую обёртку `_restore_resume_status()`.
+- [x] Проверить неоднозначные имена шагов, селекторы `name@id`, отсутствующие artifacts, несовпадение inputs, непригодный после redaction checkpoint и частично завершённые параллельные группы.
+
+## Execution Notes
+
+Задача 3 выполнена.
+
+- `preparation.py::prepare_pipeline()` выполняет ровно прежнюю последовательность (load config → register builtins → load_plugins(config.plugins) → выбор пайплайна → validate_pipeline → validate_pipeline_inputs → configured_steps) и возвращает frozen dataclass `PreparedPipeline` только с `inputs` (нормализованный dict) и `steps`. `ConfiguredStep` в аннотации результата — type-only импорт, чтобы подготовка не тянула executor в runtime-графе.
+- `resume.py` содержит `resolve_resume_selector()` (бывшая `_resolve_resume_from`, включая обход дерева `_flatten_steps` и помощники `_step_id`/`_step_name`/`_is_step_id`), `restore_resume_status()` (бывшая `_restore_resume_status`) и валидации inputs/step ids. `PipelineContext` в аннотации — type-only; `typer.BadParameter` сохранён как тип ошибок (устранение Typer — вне объёма).
+- Порядок сохранён: селектор резолвится до создания записи запуска (preflight-ошибка без статус-файла), восстановление статуса — внутри try после создания записи, поэтому ошибки resume по-прежнему пишут exit code, строку лога, failed-статус и выполняют rollback.
+- Совместимость: сигнатура `run_configured_pipeline()` не менялась; `_restore_resume_status()` осталась в `cdt.pipeline.runner` как тонкая обёртка над `resume.restore_resume_status` (тесты импортируют её оттуда); monkeypatch-цели `runner_module.ensure_run/acquire_run_lock/release_run_lock` и `cdt.pipeline.runner.CommandRunner` не переезжали; `run_configured_pipeline.__module__ == "cdt.pipeline.runner"` сохранён (проверка в `test_run_record_regressions.py`).
+- Покрытие пункта о проверках: неоднозначные имена (`test_resume_from_parallel_name_fails_when_ambiguous`), отсутствующие artifacts (`test_run_resume_fails_when_restored_artifact_is_missing`), несовпадение inputs (`test_resume_rejects_continuation_with_different_version`, `test_resume_rejects_inputs_when_original_run_had_none`, `test_resume_accepts_matching_inputs`), непригодный после redaction checkpoint (`test_values_checkpoint_redaction_blocks_resume`), частично завершённые параллельные группы (`test_skip_completed_distinguishes_duplicate_anonymous_parallel_groups`, `test_resume_from_parallel_child_step_id_runs_only_selected_branch`) уже покрывались; добавлен отсутствовавший тест селектора `name@id` (`test_resume_from_parallel_qualified_name_id_selector_runs_selected_branch`, включая несовпадение имени) и тесты гарантий подготовки в `test_runner.py` (типизированный результат без side-эффектов; отсутствие записей запусков при неизвестном пайплайне и плохих inputs; без автоматического обнаружения плагинов).
+- Валидация: `ruff check .` — проходит; `pytest tests/test_pipeline_resume.py tests/test_pipeline_status_file.py tests/test_runner.py` — 75 passed; `pytest tests/test_pipeline_config.py tests/test_pipeline_registry.py tests/test_pipeline_plan.py tests/test_pipeline_context.py tests/test_pipeline_executor.py tests/test_pipeline_error_ux.py` — 242 passed; `pytest tests/test_run_record_regressions.py tests/test_foreground_run.py tests/test_agent_release.py tests/test_retention.py` — 122 passed, 1 failed; `pytest tests/test_examples.py tests/test_steps_release.py tests/test_redaction.py tests/test_orca_status.py` — 67 passed. Отказ `tests/test_retention.py::test_cli_prune_confirm_updates_latest_marker_and_resolve_run` — тот же известный пре-существующий сбой (совпадение суффиксов run id в одну секунду): воспроизведён на чистом базовом коммите `8d0e290` в отдельном worktree при проверке этой задачи, вне изменённых областей.
 
 ### Task 4: Разделить операции контекста без изменения SDK
 
