@@ -76,12 +76,18 @@
 - Modify: `tests/test_pipeline_plan.py`
 - Modify: `tests/test_pipeline_error_ux.py`
 
-- [ ] Перенести dataclass-модели `StepSpec`, `SequenceSpec`, `ParallelSpec`, `InputSpec`, `PipelineSpec`, `PipelineConfig` и union-типы в `specs.py`, без изменения полей и конструкторов.
-- [ ] Перенести проверку и вычисление условий в `conditions.py`; перевести executor, planner и validation на прямые импорты из статических модулей.
-- [ ] Перенести `ConfiguredStep`, построение дерева runtime-шагов и интерполяцию в `configured.py`. Сохранить стабильные step id, свежий экземпляр шага на каждую retry-попытку, timeout capabilities и границы build timing.
-- [ ] Оставить YAML-парсинг и обработку пользовательских inputs в `config.py`. Сохранить прежние доступные имена моделей и runtime-интерфейсов через явные реэкспорты либо тонкие ленивые обёртки, не дублируя реализацию.
-- [ ] Устранить обратную runtime-зависимость executor от `config.py`; `specs.py` и `conditions.py` не должны зависеть от executor, контекста или CLI.
-- [ ] Перенести monkeypatch внутренних runtime-зависимостей в тестах на новые места определения, сохранив отдельные проверки старых импортов и неизменности поведения.
+- [x] Перенести dataclass-модели `StepSpec`, `SequenceSpec`, `ParallelSpec`, `InputSpec`, `PipelineSpec`, `PipelineConfig` и union-типы в `specs.py`, без изменения полей и конструкторов.
+- [x] Перенести проверку и вычисление условий в `conditions.py`; перевести executor, planner и validation на прямые импорты из статических модулей.
+- [x] Перенести `ConfiguredStep`, построение дерева runtime-шагов и интерполяцию в `configured.py`. Сохранить стабильные step id, свежий экземпляр шага на каждую retry-попытку, timeout capabilities и границы build timing.
+- [x] Оставить YAML-парсинг и обработку пользовательских inputs в `config.py`. Сохранить прежние доступные имена моделей и runtime-интерфейсов через явные реэкспорты либо тонкие ленивые обёртки, не дублируя реализацию.
+- [x] Устранить обратную runtime-зависимость executor от `config.py`; `specs.py` и `conditions.py` не должны зависеть от executor, контекста или CLI.
+- [x] Перенести monkeypatch внутренних runtime-зависимостей в тестах на новые места определения, сохранив отдельные проверки старых импортов и неизменности поведения.
+
+## Execution Notes
+
+- `preflight.py` также переведён на прямые импорты статических моделей из `specs.py` (модуль перечислен в Files задачи; он использует только spec-типы).
+- Паттерн имени input `_INPUT_NAME_RE` определён в `conditions.py` (нужен `validate_condition`) и импортируется в `config.py` для `_parse_input_spec`; единственное определение, без дублирования.
+- Валидация задачи: `ruff check .` — проходит; `pytest tests/test_pipeline_config.py tests/test_pipeline_registry.py tests/test_pipeline_plan.py` — 165 passed; `pytest tests/test_pipeline_context.py tests/test_pipeline_executor.py tests/test_pipeline_error_ux.py` — 77 passed; полный `pytest` — 1460 passed, 1 failed: `tests/test_retention.py::test_cli_prune_confirm_updates_latest_marker_and_resolve_run`. Отказ не регрессия этой задачи: тот же тест падает на чистом базовом коммите `8d0e290` (проверено в отдельном worktree), причина — совпадение суффиксов run id внутри одной секунды в retention-тесте, вне изменённых областей.
 
 ### Task 3: Выделить подготовку пайплайна и восстановление состояния
 

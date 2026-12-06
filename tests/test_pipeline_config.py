@@ -334,10 +334,10 @@ def test_configured_step_rejects_ambiguous_timeout_at_runtime(tmp_path):
 
 
 def test_configured_step_rejects_timeout_on_unsupported_platform_at_runtime(tmp_path, monkeypatch):
-    from cdt.pipeline import config as pipeline_config
+    from cdt.pipeline import configured as pipeline_configured
 
     _record_timeout_step()
-    monkeypatch.setattr(pipeline_config, "supports_process_groups", lambda: False)
+    monkeypatch.setattr(pipeline_configured, "supports_process_groups", lambda: False)
     leaf = ConfiguredStep("demo.timed", {}, "0", None, None, 7)
     with pytest.raises(typer.BadParameter, match="POSIX process groups"):
         leaf.run(_make_context(tmp_path))
@@ -358,6 +358,29 @@ class RecordingRunner:
     def run(self, cmd: list[str], *, cwd):
         self.runs.append((cmd, cwd))
         return 0
+
+
+def test_config_module_reexports_share_static_and_runtime_definitions():
+    """Legacy cdt.pipeline.config names stay available and identical to the
+    definitions in the static (specs, conditions) and runtime (configured)
+    modules."""
+    import cdt.pipeline.conditions as conditions_module
+    import cdt.pipeline.config as config_module
+    import cdt.pipeline.configured as configured_module
+    import cdt.pipeline.specs as specs_module
+
+    assert config_module.StepSpec is specs_module.StepSpec
+    assert config_module.SequenceSpec is specs_module.SequenceSpec
+    assert config_module.ParallelSpec is specs_module.ParallelSpec
+    assert config_module.PipelineItemSpec is specs_module.PipelineItemSpec
+    assert config_module.InputSpec is specs_module.InputSpec
+    assert config_module.PipelineSpec is specs_module.PipelineSpec
+    assert config_module.PipelineConfig is specs_module.PipelineConfig
+    assert config_module.evaluate_condition is conditions_module.evaluate_condition
+    assert config_module.validate_condition is conditions_module.validate_condition
+    assert config_module.ConfiguredStep is configured_module.ConfiguredStep
+    assert config_module.configured_steps is configured_module.configured_steps
+    assert config_module.resolve_value is configured_module.resolve_value
 
 
 def test_configured_step_legacy_path_and_runtime_contract(tmp_path):
