@@ -73,6 +73,8 @@ cdt history prune --older-than 30d --keep-last 10 --confirm
 cdt status                         # newest run globally
 cdt status <run-id>
 cdt status --pipeline test
+cdt recover                         # read-only continuation advice for the newest run
+cdt recover <run-id> --json          # blocked advice never contains a runnable command
 cdt logs --pipeline test --tail 80
 cdt pipeline list
 cdt pipeline inspect <pipeline> --json

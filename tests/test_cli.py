@@ -109,7 +109,7 @@ def test_root_registers_exact_command_set_without_duplicates():
     assert len(command_names) == len(set(command_names))
     assert len(group_names) == len(set(group_names))
     assert not set(command_names) & set(group_names)
-    assert set(command_names) == {"init", "run", "status", "logs", "schema", "doctor", "self-update"}
+    assert set(command_names) == {"init", "run", "status", "logs", "schema", "doctor", "self-update", "recover"}
     assert set(group_names) == {"settings", "pipeline", "agent-release", "history"}
 
 

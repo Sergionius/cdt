@@ -76,6 +76,7 @@ class PipelineContext:
     _build_timer_starts: dict[str, float] = field(default_factory=dict, repr=False)
     _status_lock: Any = field(default_factory=RLock, repr=False)
     _redactor: SecretRedactor = field(init=False, repr=False)
+    recovery_evidence: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._redactor = SecretRedactor.from_env(self.env)

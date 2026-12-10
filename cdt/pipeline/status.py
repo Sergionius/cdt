@@ -23,6 +23,7 @@ def build_status_payload(ctx: "PipelineContext", status: str) -> dict[str, Any]:
     """Snapshot context fields into the legacy status payload shape."""
     return {
         "schema_version": 1,
+        "recovery_evidence": dict(ctx.recovery_evidence),
         "values_state": ctx.values_checkpoint(),
         "run_id": ctx.run_id,
         "status": status,

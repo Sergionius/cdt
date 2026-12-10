@@ -252,6 +252,58 @@ The setting is stored globally next to `experimental.orca-status` in the per-use
 
 ## Recovery and resume
 
+### Read-only recovery advice
+
+```bash
+cdt recover                         # newest run
+cdt recover <run-id>
+cdt recover --pipeline test --json
+```
+
+`recover` never executes steps, imports configured user plugins, writes run records,
+or automatically repeats an upload. It reports completed IDs, the failed step and
+redacted error, blockers, and the remaining steps when they can be determined.
+JSON has `schema_version: 1`, `status` (`ready`, `blocked`, or `complete`), `run_status`,
+`exit_code` (null when not established), `blockers` with stable `code`/`message`
+pairs, and `command`/`argv`. A blocked report always
+has null command fields and exits 1; ready/complete exit 0. A completed successful
+run has no continuation command. `--pipeline` also checks an explicitly selected
+run belongs to that pipeline.
+
+New executions add `recovery_evidence` to status: a versioned SHA-256 fingerprint
+of the exact `cdt.yaml` bytes, the CDT version, and whether the execution itself
+used resume. Configuration contents and secrets are not stored in this evidence.
+The existing status schema remains readable; old records without this evidence
+are blocked for advice, not retroactively made ineligible for manual resume.
+Literal `***` values and credential-shaped arguments can also conservatively
+block advice even when the original value was not a secret.
+
+Advice is intentionally conservative. It requires a stopped owner with a final
+nonzero exit code and failed status, matching record identity/project, unchanged
+configuration/CDT version/Git HEAD, matching original inputs, an unambiguous
+completed prefix, and restorable artifacts and values. Missing or redacted data,
+rollback, a previously resumed run, plugins, and sequence/parallel groups require
+manual reconciliation. Group resume itself remains supported; only automatic
+advice for groups is withheld.
+
+The initial repeatability allowlist is `python.ruff_check`,
+`release.require_version_available`, and `github.wait_release`. A failed upload,
+hook, build, notification or publication does **not** get a suggested command:
+its effects may already have occurred. The `safe` risk label does not imply
+repeatability. The allowlist only applies to the failed step; later, unstarted
+steps can still upload, publish or deploy. Read the remaining-step list first.
+
+For eligible runs, the suggestion uses a new run with `--skip-completed`, the
+original `--resume-status-file`, inputs and task IDs. Shell quoting preserves
+argument boundaries; JSON `argv` is provided for programmatic consumers.
+`--confirm` is never copied or added: production confirmation remains a separate
+human decision. The command is a local-state recommendation, not a guarantee
+about external services, changed source files at the same Git HEAD, credentials,
+or environment. Recheck immediately before using it. No network checks or log
+contents are needed for this diagnosis.
+
+### Manual resume
+
 Use the previous run's `status.json` as resume input:
 
 ```bash

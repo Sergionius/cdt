@@ -12,6 +12,7 @@ from pathlib import Path
 
 import typer
 
+from ..recovery_evidence import config_digest, recovery_evidence
 from ..runner import CommandRunner
 from ..runs import now
 from .context import PipelineContext
@@ -39,7 +40,9 @@ def run_configured_pipeline(
 ) -> str | None:
     if capture_child and run_id is None:
         raise typer.BadParameter("Foreground capture child runs require an existing run id")
+    before = config_digest(cwd)
     prepared: PreparedPipeline = prepare_pipeline(cwd, name, inputs)
+    evidence = recovery_evidence(cwd, before, resumed=bool(resume_from or skip_completed))
     inputs = prepared.inputs
     steps = prepared.steps
     # The selector is resolved before any run record exists: an invalid
@@ -79,6 +82,7 @@ def run_configured_pipeline(
         run_dir=run_paths.root if run_paths is not None else None,
         run_id=run_paths.run_id if run_paths is not None else run_id,
         skip_completed=skip_completed,
+        recovery_evidence=evidence,
     )
     try:
         if resume_from or skip_completed:
