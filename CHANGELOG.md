@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Nothing yet.
+- Add read-only `cdt recover` diagnostics with JSON output, configuration fingerprints for new runs, and conservative continuation suggestions that preserve inputs and never bypass production confirmation. Uncertain side effects, missing evidence, plugins, and grouped pipelines require manual reconciliation.
 
 ## v0.12.0 - 2026-12-06
 
