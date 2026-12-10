@@ -81,6 +81,7 @@ def test_cli_json_and_human(tmp_path, record):
     result = CliRunner().invoke(app, ["recover", "--pipeline", "test"])
     assert result.exit_code == 0
     assert "Suggested command (not executed)" in result.stdout
+    assert "Run status: failed | Exit code: 1" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -272,6 +273,23 @@ def test_symlink_record_rejected(tmp_path, record):
     other.write_bytes(original)
     record.status.symlink_to(other)
     assert diagnose(tmp_path, record)["blockers"][0]["code"] == "unsafe_record_path"
+
+
+def test_relative_artifact_rejected_even_when_it_exists(tmp_path, record):
+    (tmp_path / "app.ipa").write_bytes(b"artifact")
+    change(record, artifacts=[{"name": "ipa", "kind": "ipa", "path": "app.ipa"}])
+    report = diagnose(tmp_path, record)
+    assert report["blockers"][0]["code"] == "missing_artifacts"
+    assert report["command"] is None
+
+
+def test_run_directory_outside_project_rejected(tmp_path, record):
+    outside = tmp_path / "outside-run"
+    record.root.rename(outside)
+    record.root.symlink_to(outside, target_is_directory=True)
+    report = diagnose(tmp_path, record)
+    assert report["blockers"][0]["code"] == "unsafe_record_path"
+    assert report["command"] is None
 
 
 def test_observed_config_race_blocks_advice(tmp_path, record, monkeypatch):

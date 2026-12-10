@@ -52,6 +52,7 @@ def diagnose_recovery(
         "run_id": run_id,
         "pipeline": pipeline,
         "run_status": None,
+        "exit_code": None,
         "completed_steps": [],
         "failed_step": None,
         "error": None,
@@ -134,6 +135,7 @@ def _diagnose(cwd, env, run_id, pipeline, report, redactor):
         exit_code = int(paths.exit.read_text().strip())
     except (OSError, ValueError):
         raise _Blocked("unfinished_run", "Missing final exit code; reconcile interrupted work manually.") from None
+    report["exit_code"] = exit_code
     if saved.get("status") == "success" and exit_code == 0:
         report["status"] = "complete"
         return

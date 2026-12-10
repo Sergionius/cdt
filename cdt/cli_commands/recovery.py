@@ -22,6 +22,7 @@ def recover_run(
     else:
         typer.echo(f"Recovery: {payload['status']}")
         typer.echo(f"Run: {payload['run_id'] or 'not found'} | Pipeline: {payload['pipeline'] or 'unknown'}")
+        typer.echo(f"Run status: {payload['run_status'] or 'unknown'} | Exit code: {payload['exit_code']}")
         typer.echo(f"Completed: {', '.join(payload['completed_steps']) or 'none'}")
         if payload["failed_step"] is not None:
             typer.echo(f"Failed step: {payload['failed_step']}")

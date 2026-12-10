@@ -263,8 +263,9 @@ cdt recover --pipeline test --json
 `recover` never executes steps, imports configured user plugins, writes run records,
 or automatically repeats an upload. It reports completed IDs, the failed step and
 redacted error, blockers, and the remaining steps when they can be determined.
-JSON has `schema_version: 1`, `status` (`ready`, `blocked`, or `complete`), `blockers`
-with stable `code`/`message` pairs, and `command`/`argv`. A blocked report always
+JSON has `schema_version: 1`, `status` (`ready`, `blocked`, or `complete`), `run_status`,
+`exit_code` (null when not established), `blockers` with stable `code`/`message`
+pairs, and `command`/`argv`. A blocked report always
 has null command fields and exits 1; ready/complete exit 0. A completed successful
 run has no continuation command. `--pipeline` also checks an explicitly selected
 run belongs to that pipeline.
@@ -274,6 +275,8 @@ of the exact `cdt.yaml` bytes, the CDT version, and whether the execution itself
 used resume. Configuration contents and secrets are not stored in this evidence.
 The existing status schema remains readable; old records without this evidence
 are blocked for advice, not retroactively made ineligible for manual resume.
+Literal `***` values and credential-shaped arguments can also conservatively
+block advice even when the original value was not a secret.
 
 Advice is intentionally conservative. It requires a stopped owner with a final
 nonzero exit code and failed status, matching record identity/project, unchanged
