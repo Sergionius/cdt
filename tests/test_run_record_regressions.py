@@ -1,7 +1,6 @@
 import json
 import os
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -9,10 +8,12 @@ import typer
 
 import cdt.pipeline.lifecycle as lifecycle_module
 import cdt.runs as runs_module
+from cdt import retention as retention_module
 from cdt.pipeline.executor import PipelineExecutionError
 from cdt.pipeline.runner import run_configured_pipeline
 from cdt.retention import build_retention_plan, execute_retention
 from cdt.runs import acquire_run_lock, create_run, list_runs, read_json, release_run_lock, resolve_run, run_paths
+from tests.conftest import FIXED_NOW
 
 
 def test_generated_run_id_collision_retries_without_overwriting(tmp_path, monkeypatch):
@@ -117,11 +118,14 @@ def test_rejected_resume_has_terminal_run_record(tmp_path, prior):
     assert sys.stderr is stderr
 
 
-def test_direct_run_owns_lifecycle_lock_until_record_is_final(tmp_path, monkeypatch):
+def test_direct_run_owns_lifecycle_lock_until_record_is_final(tmp_path, monkeypatch, freeze_datetime):
     (tmp_path / "cdt.yaml").write_text("version: 1\npipelines:\n  test:\n    steps: []\n")
     # The recorded process is long gone: only the owner's lifecycle lock can
     # still protect the terminal-looking record from a concurrent prune.
     monkeypatch.setattr(os, "kill", lambda pid, signal: (_ for _ in ()).throw(ProcessLookupError))
+    # Record creation, planning and the deletion recheck all share the moment.
+    freeze_datetime(runs_module, FIXED_NOW)
+    freeze_datetime(retention_module, FIXED_NOW)
 
     observed = {}
     original_release = lifecycle_module.release_run_lock
@@ -131,7 +135,7 @@ def test_direct_run_owns_lifecycle_lock_until_record_is_final(tmp_path, monkeypa
             lock_file = Path(lock.lock_file)
             observed["run_id"] = lock_file.parent.name
             observed["lock_file"] = lock_file
-            plan = build_retention_plan(tmp_path, now=datetime.now(timezone.utc), keep_last=0)
+            plan = build_retention_plan(tmp_path, now=FIXED_NOW, keep_last=0)
             result = execute_retention(tmp_path, plan)
             observed["deleted"] = [record.run_id for record in result.deleted]
             observed["skipped"] = {skip.run_id: skip.reason for skip in result.skipped}
@@ -153,7 +157,7 @@ def test_direct_run_owns_lifecycle_lock_until_record_is_final(tmp_path, monkeypa
     assert owner is not None
     release_run_lock(owner)
 
-    plan = build_retention_plan(tmp_path, now=datetime.now(timezone.utc), keep_last=0)
+    plan = build_retention_plan(tmp_path, now=FIXED_NOW, keep_last=0)
     result = execute_retention(tmp_path, plan)
     assert [record.run_id for record in result.deleted] == [completed]
     assert not paths.root.exists()

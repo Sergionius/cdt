@@ -9,7 +9,7 @@ import sys
 import textwrap
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 import cdt.capture_run as capture_module
 from cdt import retention as retention_module
+from cdt import runs as runs_module
 from cdt.cli import app
 from cdt.foreground_run import (
     ForegroundCaptureError,
@@ -43,6 +44,7 @@ from cdt.runs import (
     write_json_atomic,
 )
 from cdt.user_settings import RUN_RETENTION, set_experimental_flag
+from tests.conftest import FIXED_NOW
 
 _SECRET = "capture-pipeline-secret"
 _TOKEN_ENV = "CAPTURE_TOKEN"
@@ -645,11 +647,14 @@ def test_capture_resume_skips_completed_build_leaf_without_new_timing(tmp_path, 
     assert status["completed_steps"] == ["0"]
 
 
-def test_capture_supervisor_holds_lifecycle_lock_until_finalization(tmp_path, monkeypatch):
+def test_capture_supervisor_holds_lifecycle_lock_until_finalization(tmp_path, monkeypatch, freeze_datetime):
     _timed_project(tmp_path, monkeypatch)
     # The recorded process is already reaped: only the supervisor's lifecycle
     # lock can still protect the terminal-looking record from a concurrent prune.
     monkeypatch.setattr(os, "kill", lambda pid, sig: (_ for _ in ()).throw(ProcessLookupError))
+    # Record creation, planning and the deletion recheck all share the moment.
+    freeze_datetime(runs_module, FIXED_NOW)
+    freeze_datetime(retention_module, FIXED_NOW)
 
     observed = {}
     original_release = capture_module.release_run_lock
@@ -659,7 +664,7 @@ def test_capture_supervisor_holds_lifecycle_lock_until_finalization(tmp_path, mo
             lock_file = Path(lock.lock_file)
             observed["run_id"] = lock_file.parent.name
             observed["lock_file"] = lock_file
-            plan = build_retention_plan(tmp_path, now=datetime.now(timezone.utc), keep_last=0)
+            plan = build_retention_plan(tmp_path, now=FIXED_NOW, keep_last=0)
             result = execute_retention(tmp_path, plan)
             observed["deleted"] = [record.run_id for record in result.deleted]
             observed["skipped"] = {skip.run_id: skip.reason for skip in result.skipped}
@@ -684,18 +689,21 @@ def test_capture_supervisor_holds_lifecycle_lock_until_finalization(tmp_path, mo
     assert owner is not None
     release_run_lock(owner)
 
-    plan = build_retention_plan(tmp_path, now=datetime.now(timezone.utc), keep_last=0)
+    plan = build_retention_plan(tmp_path, now=FIXED_NOW, keep_last=0)
     outcome = execute_retention(tmp_path, plan)
     assert [record.run_id for record in outcome.deleted] == [runs[0]["run_id"]]
     assert not paths.root.exists()
 
 
-def test_capture_startup_failure_finalizes_one_record_and_prunes_once(tmp_path, monkeypatch):
+def test_capture_startup_failure_finalizes_one_record_and_prunes_once(tmp_path, monkeypatch, freeze_datetime):
     """A child that never starts still yields exactly one finalized failed
     record, a free lifecycle lock and exactly one auto-prune call."""
     _timed_project(tmp_path, monkeypatch)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     set_experimental_flag(RUN_RETENTION, True)
+    # Record creation, planning and the recheck all share the fixed moment.
+    freeze_datetime(runs_module, FIXED_NOW)
+    freeze_datetime(retention_module, FIXED_NOW)
 
     calls = []
     original = retention_module.run_auto_prune
@@ -746,11 +754,14 @@ def _seed_old_success(root: Path, pipeline: str, *, started: datetime) -> str:
     return paths.run_id
 
 
-def test_capture_supervisor_runs_auto_prune_once_and_keeps_its_own_record(tmp_path, monkeypatch):
+def test_capture_supervisor_runs_auto_prune_once_and_keeps_its_own_record(tmp_path, monkeypatch, freeze_datetime):
     _timed_project(tmp_path, monkeypatch)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     set_experimental_flag(RUN_RETENTION, True)
-    started = datetime.now(timezone.utc) - timedelta(days=40)
+    # Record creation, planning and the recheck all share the fixed moment.
+    freeze_datetime(runs_module, FIXED_NOW)
+    freeze_datetime(retention_module, FIXED_NOW)
+    started = FIXED_NOW - timedelta(days=40)
     old_ids = {_seed_old_success(tmp_path, "demo", started=started) for _ in range(AUTO_PRUNE_KEEP_LAST + 3)}
 
     calls = []

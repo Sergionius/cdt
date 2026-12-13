@@ -9,7 +9,9 @@ import pytest
 from typer.testing import CliRunner
 
 from cdt import retention as retention_module
+from cdt import runs as runs_module
 from cdt.cli import app
+from cdt.cli_commands import history as history_module
 from cdt.pipeline.registry import _clear_steps_for_tests
 from cdt.retention import (
     AUTO_PRUNE_KEEP_LAST,
@@ -42,9 +44,8 @@ from cdt.runs import (
     write_json_atomic,
 )
 from cdt.user_settings import RUN_RETENTION, set_experimental_flag
+from tests.conftest import FIXED_NOW as NOW
 from tests.test_agent_first import _write_project
-
-NOW = datetime(2026, 10, 22, 12, 0, 0, tzinfo=timezone.utc)
 
 FINISHED_STATUSES = {"success", "failed", "cancelled", "blocked"}
 
@@ -393,17 +394,22 @@ def test_run_paths_round_trip_for_plan_entries(tmp_path):
     assert run_paths(tmp_path, plan.candidates[0].run_id).root == run.root
 
 
-def execute_plan(tmp_path: Path, **filters):
-    """Build a plan with the fixed NOW and execute it in the same project."""
+def execute_plan(tmp_path: Path, freeze_datetime, **filters):
+    """Build a plan with the fixed NOW and execute it on the same fixed clock.
+
+    The pre-deletion recheck in ``execute_retention`` has no time injection,
+    so the consumer module's clock is frozen to NOW for the whole scenario.
+    """
+    freeze_datetime(retention_module, NOW)
     plan = build_retention_plan(tmp_path, now=NOW, **filters)
     return plan, execute_retention(tmp_path, plan)
 
 
-def test_execute_deletes_candidates_and_moves_latest_marker(tmp_path):
+def test_execute_deletes_candidates_and_moves_latest_marker(tmp_path, freeze_datetime):
     old = make_run(tmp_path, "test", age_days=40)
     fresh = make_run(tmp_path, "test", age_days=1)
 
-    plan, result = execute_plan(tmp_path, older_than_days=30)
+    plan, result = execute_plan(tmp_path, freeze_datetime, older_than_days=30)
 
     assert result.schema_version == RUN_SCHEMA_VERSION
     assert result.mode == "delete"
@@ -418,10 +424,10 @@ def test_execute_deletes_candidates_and_moves_latest_marker(tmp_path):
     assert plan.candidates  # the executed plan is the one built above
 
 
-def test_execute_drops_latest_marker_when_pipeline_has_no_runs_left(tmp_path):
+def test_execute_drops_latest_marker_when_pipeline_has_no_runs_left(tmp_path, freeze_datetime):
     run = make_run(tmp_path, "test", age_days=40)
 
-    _, result = execute_plan(tmp_path, older_than_days=30)
+    _, result = execute_plan(tmp_path, freeze_datetime, older_than_days=30)
 
     assert [record.run_id for record in result.deleted] == [run.run_id]
     assert not latest_marker(tmp_path, "test").exists()
@@ -429,13 +435,13 @@ def test_execute_drops_latest_marker_when_pipeline_has_no_runs_left(tmp_path):
     assert resolve_run(tmp_path) is None
 
 
-def test_execute_keeps_shared_slug_marker_of_surviving_pipeline(tmp_path):
+def test_execute_keeps_shared_slug_marker_of_surviving_pipeline(tmp_path, freeze_datetime):
     kept = make_run(tmp_path, "test/ios", age_days=40)
     removed = make_run(tmp_path, "test-ios", age_days=40)
     # Both pipeline names share the latest-test-ios marker slug.
     assert latest_marker(tmp_path, "test/ios") == latest_marker(tmp_path, "test-ios")
 
-    _, result = execute_plan(tmp_path, older_than_days=30, pipeline="test-ios")
+    _, result = execute_plan(tmp_path, freeze_datetime, older_than_days=30, pipeline="test-ios")
 
     assert [record.run_id for record in result.deleted] == [removed.run_id]
     assert kept.root.exists()
@@ -446,11 +452,11 @@ def test_execute_keeps_shared_slug_marker_of_surviving_pipeline(tmp_path):
     assert resolve_run(tmp_path, pipeline="test-ios") is None
 
 
-def test_execute_skips_record_with_active_lifecycle_lock(tmp_path):
+def test_execute_skips_record_with_active_lifecycle_lock(tmp_path, freeze_datetime):
     run = make_run(tmp_path, "test", age_days=40, status="success", exit_code=0)
     owner = acquire_run_lock(run)
     try:
-        _, result = execute_plan(tmp_path, older_than_days=30)
+        _, result = execute_plan(tmp_path, freeze_datetime, older_than_days=30)
     finally:
         release_run_lock(owner)
 
@@ -459,13 +465,14 @@ def test_execute_skips_record_with_active_lifecycle_lock(tmp_path):
     assert skip_reasons(result) == {run.run_id: "run is active (lifecycle lock held by its owner)"}
     assert run.root.exists()
 
-    _, retry = execute_plan(tmp_path, older_than_days=30)
+    _, retry = execute_plan(tmp_path, freeze_datetime, older_than_days=30)
     assert [record.run_id for record in retry.deleted] == [run.run_id]
     assert not run.root.exists()
 
 
-def test_execute_rechecks_live_process_before_deletion(tmp_path):
+def test_execute_rechecks_live_process_before_deletion(tmp_path, freeze_datetime):
     run = make_run(tmp_path, "test", age_days=40, status="success", exit_code=0, pid=999999)
+    freeze_datetime(retention_module, NOW)  # align the pre-deletion recheck with the plan
     plan = build_retention_plan(tmp_path, now=NOW, older_than_days=30)
     assert candidate_ids(plan) == [run.run_id]
     # A live process appears after planning; the state is re-read and the
@@ -479,8 +486,9 @@ def test_execute_rechecks_live_process_before_deletion(tmp_path):
     assert run.root.exists()
 
 
-def test_execute_skips_when_pid_cannot_be_checked(tmp_path, monkeypatch):
+def test_execute_skips_when_pid_cannot_be_checked(tmp_path, monkeypatch, freeze_datetime):
     run = make_run(tmp_path, "test", age_days=40, status="success", exit_code=0, pid=12345)
+    freeze_datetime(retention_module, NOW)  # align the pre-deletion recheck with the plan
     plan = build_retention_plan(tmp_path, now=NOW, older_than_days=30)
     assert candidate_ids(plan) == [run.run_id]
     monkeypatch.setattr(os, "kill", lambda pid, signal: (_ for _ in ()).throw(PermissionError))
@@ -492,7 +500,7 @@ def test_execute_skips_when_pid_cannot_be_checked(tmp_path, monkeypatch):
     assert run.root.exists()
 
 
-def test_execute_reports_partial_failure_and_continues(tmp_path, monkeypatch):
+def test_execute_reports_partial_failure_and_continues(tmp_path, monkeypatch, freeze_datetime):
     first = make_run(tmp_path, "alpha", age_days=40)
     second = make_run(tmp_path, "beta", age_days=40)
     real_rmtree = shutil.rmtree
@@ -505,7 +513,7 @@ def test_execute_reports_partial_failure_and_continues(tmp_path, monkeypatch):
 
     monkeypatch.setattr(retention_module.shutil, "rmtree", flaky_rmtree)
 
-    _, result = execute_plan(tmp_path, older_than_days=30)
+    _, result = execute_plan(tmp_path, freeze_datetime, older_than_days=30)
 
     assert [record.run_id for record in result.deleted] == [second.run_id]
     assert result.failed == [
@@ -532,8 +540,9 @@ def test_execute_refuses_symlinked_runs_directory(tmp_path):
     assert run.root.is_dir()
 
 
-def test_execute_skips_run_directory_replaced_by_symlink(tmp_path):
+def test_execute_skips_run_directory_replaced_by_symlink(tmp_path, freeze_datetime):
     run = make_run(tmp_path, "test", age_days=40)
+    freeze_datetime(retention_module, NOW)  # align the pre-deletion recheck with the plan
     plan = build_retention_plan(tmp_path, now=NOW, older_than_days=30)
     external = tmp_path / "outside"
     external.mkdir()
@@ -550,8 +559,9 @@ def test_execute_skips_run_directory_replaced_by_symlink(tmp_path):
     assert not (external / ".lock").exists()
 
 
-def test_execute_reports_record_missing_between_plan_and_execution(tmp_path):
+def test_execute_reports_record_missing_between_plan_and_execution(tmp_path, freeze_datetime):
     run = make_run(tmp_path, "test", age_days=40)
+    freeze_datetime(retention_module, NOW)  # align the pre-deletion recheck with the plan
     plan = build_retention_plan(tmp_path, now=NOW, older_than_days=30)
     shutil.rmtree(run.root)
 
@@ -562,8 +572,9 @@ def test_execute_reports_record_missing_between_plan_and_execution(tmp_path):
     assert skip_reasons(result) == {run.run_id: "run directory is no longer present"}
 
 
-def test_concurrent_prune_waits_for_project_lock(tmp_path):
+def test_concurrent_prune_waits_for_project_lock(tmp_path, freeze_datetime):
     run = make_run(tmp_path, "test", age_days=40)
+    freeze_datetime(retention_module, NOW)  # align the pre-deletion recheck with the plan
     plan = build_retention_plan(tmp_path, now=NOW, older_than_days=30)
     guard = project_lock(tmp_path)
     guard.acquire()
@@ -578,10 +589,10 @@ def test_concurrent_prune_waits_for_project_lock(tmp_path):
     assert [record.run_id for record in result.deleted] == [run.run_id]
 
 
-def test_execute_empty_plan_changes_nothing(tmp_path):
+def test_execute_empty_plan_changes_nothing(tmp_path, freeze_datetime):
     fresh = make_run(tmp_path, "test", age_days=1)
 
-    _, result = execute_plan(tmp_path, older_than_days=30)
+    _, result = execute_plan(tmp_path, freeze_datetime, older_than_days=30)
 
     assert isinstance(result, RetentionResult)
     assert result.deleted == []
@@ -592,13 +603,16 @@ def test_execute_empty_plan_changes_nothing(tmp_path):
     assert latest_marker(tmp_path, "test").read_text(encoding="utf-8").strip() == fresh.run_id
 
 
-def test_cli_prune_confirm_updates_latest_marker_and_resolve_run(tmp_path, monkeypatch):
+def test_cli_prune_confirm_updates_latest_marker_and_resolve_run(tmp_path, monkeypatch, freeze_datetime):
     from typer.testing import CliRunner
 
     from cdt.cli import app
 
     monkeypatch.chdir(tmp_path)
-    moment = datetime.now(timezone.utc)
+    # Records, the CLI plan and the deletion recheck share one fixed moment.
+    freeze_datetime(history_module, NOW)
+    freeze_datetime(retention_module, NOW)
+    moment = NOW
     old = make_run(tmp_path, "test", started=moment - timedelta(days=60))
     fresh = make_run(tmp_path, "test", started=moment - timedelta(days=1))
     assert latest_marker(tmp_path, "test").read_text(encoding="utf-8").strip() == fresh.run_id
@@ -615,12 +629,15 @@ def test_cli_prune_confirm_updates_latest_marker_and_resolve_run(tmp_path, monke
     assert resolve_run(tmp_path, pipeline="test") == fresh
 
 
-def test_cli_prune_drops_latest_marker_when_pipeline_has_no_runs_left(tmp_path, monkeypatch):
+def test_cli_prune_drops_latest_marker_when_pipeline_has_no_runs_left(tmp_path, monkeypatch, freeze_datetime):
     from typer.testing import CliRunner
 
     from cdt.cli import app
 
     monkeypatch.chdir(tmp_path)
+    # Records, the CLI plan and the deletion recheck share one fixed moment.
+    freeze_datetime(history_module, NOW)
+    freeze_datetime(retention_module, NOW)
     only = make_run(tmp_path, "test", age_days=60)
 
     result = CliRunner().invoke(app, ["history", "prune", "--older-than", "30d", "--confirm"])
@@ -653,12 +670,47 @@ def spy_auto_prune(monkeypatch):
 
 
 def seed_old_runs(root: Path, pipeline: str, *, count: int, age_days: float = 40) -> list[RunPaths]:
-    started = datetime.now(timezone.utc) - timedelta(days=age_days)
+    started = NOW - timedelta(days=age_days)
     return [make_run(root, pipeline, started=started) for _ in range(count)]
 
 
+@pytest.mark.parametrize(
+    "scenario_moment",
+    [
+        datetime(2024, 2, 28, 23, 55, 0, tzinfo=timezone.utc),  # leap-year February, near day boundary
+        datetime(2025, 7, 15, 0, 5, 0, tzinfo=timezone.utc),  # just after midnight
+        datetime(2025, 12, 31, 23, 58, 0, tzinfo=timezone.utc),  # year boundary
+        NOW,  # the shared fixed moment
+    ],
+)
+def test_retention_decisions_are_independent_of_the_calendar_date(tmp_path, freeze_datetime, scenario_moment):
+    """The same relative record ages produce identical decisions for any fixed
+    calendar date, including different years and moments near day boundaries."""
+    # Plan and pre-deletion recheck share the scenario's fixed moment.
+    freeze_datetime(retention_module, scenario_moment)
+    old = make_run(tmp_path, "test", started=scenario_moment - timedelta(days=40))
+    fresh = make_run(tmp_path, "test", started=scenario_moment - timedelta(days=1))
+
+    plan = build_retention_plan(tmp_path, now=scenario_moment, older_than_days=30)
+    result = execute_retention(tmp_path, plan)
+
+    assert candidate_ids(plan) == [old.run_id]
+    assert plan.candidates[0].age_days == pytest.approx(40)
+    assert plan.generated_at == scenario_moment.isoformat()
+    assert kept_ids(plan) == [fresh.run_id]
+    assert plan.kept[0].reason == "younger than the age limit"
+    assert plan.skipped == []
+    assert [record.run_id for record in result.deleted] == [old.run_id]
+    assert fresh.root.exists()
+    assert not old.root.exists()
+
+
 @pytest.mark.parametrize("linked_component", [".cdt", "runs"])
-def test_retention_rejects_linked_ancestors_before_reading_or_deleting(tmp_path, monkeypatch, linked_component):
+def test_retention_rejects_linked_ancestors_before_reading_or_deleting(
+    tmp_path, monkeypatch, linked_component, freeze_datetime
+):
+    freeze_datetime(history_module, NOW)
+    freeze_datetime(retention_module, NOW)
     run = make_run(tmp_path, "test", age_days=60)
     plan = build_retention_plan(tmp_path, now=NOW, older_than_days=30)
     source = tmp_path / ".cdt" if linked_component == ".cdt" else tmp_path / ".cdt" / "runs"
@@ -680,8 +732,9 @@ def test_retention_rejects_linked_ancestors_before_reading_or_deleting(tmp_path,
     assert {p.relative_to(external): p.read_bytes() for p in external.rglob("*") if p.is_file()} == before
 
 
-def test_auto_prune_reports_partial_failures_on_stderr(tmp_path, monkeypatch, capsys):
+def test_auto_prune_reports_partial_failures_on_stderr(tmp_path, monkeypatch, capsys, freeze_datetime):
     enable_auto_prune(monkeypatch, tmp_path)
+    freeze_datetime(retention_module, NOW)  # plan and recheck share the seeded records' moment
     seed_old_runs(tmp_path, "test", count=AUTO_PRUNE_KEEP_LAST + 2)
     original = retention_module.shutil.rmtree
     calls = []
@@ -718,13 +771,14 @@ def test_auto_prune_disabled_by_default_touches_nothing(tmp_path, monkeypatch):
     assert old.root.exists()
 
 
-def test_auto_prune_applies_age_and_keep_last_together(tmp_path, monkeypatch):
+def test_auto_prune_applies_age_and_keep_last_together(tmp_path, monkeypatch, freeze_datetime):
     enable_auto_prune(monkeypatch, tmp_path)
+    freeze_datetime(retention_module, NOW)  # plan and recheck share the seeded records' moment
     # The fresh run is the newest record, so it consumes one keep-last slot.
     protected = seed_old_runs(tmp_path, "test", count=AUTO_PRUNE_KEEP_LAST - 1)
-    middle = make_run(tmp_path, "test", started=datetime.now(timezone.utc) - timedelta(days=41))
-    oldest = make_run(tmp_path, "test", started=datetime.now(timezone.utc) - timedelta(days=45))
-    fresh = make_run(tmp_path, "test", started=datetime.now(timezone.utc) - timedelta(days=1))
+    middle = make_run(tmp_path, "test", started=NOW - timedelta(days=41))
+    oldest = make_run(tmp_path, "test", started=NOW - timedelta(days=45))
+    fresh = make_run(tmp_path, "test", started=NOW - timedelta(days=1))
 
     result = run_auto_prune(tmp_path)
 
@@ -736,8 +790,9 @@ def test_auto_prune_applies_age_and_keep_last_together(tmp_path, monkeypatch):
         assert run.root.exists()
 
 
-def test_auto_prune_keeps_newest_per_pipeline_across_pipelines(tmp_path, monkeypatch):
+def test_auto_prune_keeps_newest_per_pipeline_across_pipelines(tmp_path, monkeypatch, freeze_datetime):
     enable_auto_prune(monkeypatch, tmp_path)
+    freeze_datetime(retention_module, NOW)  # plan and recheck share the seeded records' moment
     alpha = seed_old_runs(tmp_path, "alpha", count=AUTO_PRUNE_KEEP_LAST + 1)
     beta = seed_old_runs(tmp_path, "beta", count=AUTO_PRUNE_KEEP_LAST + 1)
 
@@ -758,8 +813,9 @@ def test_auto_prune_keeps_newest_per_pipeline_across_pipelines(tmp_path, monkeyp
     assert len(list_runs(tmp_path, pipeline="beta")) == AUTO_PRUNE_KEEP_LAST
 
 
-def test_auto_prune_excludes_the_just_finished_run_from_its_own_pass(tmp_path, monkeypatch):
+def test_auto_prune_excludes_the_just_finished_run_from_its_own_pass(tmp_path, monkeypatch, freeze_datetime):
     enable_auto_prune(monkeypatch, tmp_path)
+    freeze_datetime(retention_module, NOW)  # plan and recheck share the seeded records' moment
     (finished,) = seed_old_runs(tmp_path, "test", count=1)
 
     result = run_auto_prune(tmp_path, exclude_run_id=finished.run_id)
@@ -769,16 +825,18 @@ def test_auto_prune_excludes_the_just_finished_run_from_its_own_pass(tmp_path, m
     assert finished.root.exists()
 
 
-def test_auto_prune_without_candidates_is_a_noop(tmp_path, monkeypatch):
+def test_auto_prune_without_candidates_is_a_noop(tmp_path, monkeypatch, freeze_datetime):
     enable_auto_prune(monkeypatch, tmp_path)
-    fresh = make_run(tmp_path, "test", started=datetime.now(timezone.utc) - timedelta(days=1))
+    freeze_datetime(retention_module, NOW)  # plan and recheck share the record's moment
+    fresh = make_run(tmp_path, "test", started=NOW - timedelta(days=1))
 
     assert run_auto_prune(tmp_path) is None
     assert fresh.root.exists()
 
 
-def test_auto_prune_is_scoped_to_the_current_project(tmp_path, monkeypatch):
+def test_auto_prune_is_scoped_to_the_current_project(tmp_path, monkeypatch, freeze_datetime):
     enable_auto_prune(monkeypatch, tmp_path)
+    freeze_datetime(retention_module, NOW)  # plan and recheck share the seeded records' moment
     other = tmp_path / "other-project"
     other.mkdir()
     foreign = seed_old_runs(other, "test", count=AUTO_PRUNE_KEEP_LAST + 1)
@@ -794,8 +852,11 @@ def test_auto_prune_is_scoped_to_the_current_project(tmp_path, monkeypatch):
     assert all(run.root.exists() for run in foreign)
 
 
-def test_auto_prune_raises_on_unusable_project_and_helper_warns_on_stderr(tmp_path, monkeypatch, capsys):
+def test_auto_prune_raises_on_unusable_project_and_helper_warns_on_stderr(
+    tmp_path, monkeypatch, capsys, freeze_datetime
+):
     enable_auto_prune(monkeypatch, tmp_path)
+    freeze_datetime(retention_module, NOW)  # plan and recheck share the seeded records' moment
     old = seed_old_runs(tmp_path, "test", count=AUTO_PRUNE_KEEP_LAST + 1)
     runs_root = tmp_path / ".cdt" / "runs"
     external = tmp_path / "outside-runs"
@@ -845,11 +906,14 @@ def test_run_modes_trigger_auto_prune_only_for_the_direct_owner(tmp_path, monkey
     assert calls[0] == {"exclude_run_id": runs[0]["run_id"]}
 
 
-def test_direct_run_auto_prune_keeps_fixed_number_of_records(tmp_path, monkeypatch):
+def test_direct_run_auto_prune_keeps_fixed_number_of_records(tmp_path, monkeypatch, freeze_datetime):
     _write_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
     enable_auto_prune(monkeypatch, tmp_path)
+    # Record creation, planning and the recheck all share the fixed moment.
+    freeze_datetime(runs_module, NOW)
+    freeze_datetime(retention_module, NOW)
     seed_old_runs(tmp_path, "test", count=AUTO_PRUNE_KEEP_LAST + 3)
 
     result = CliRunner().invoke(app, ["run", "test"])
@@ -862,11 +926,14 @@ def test_direct_run_auto_prune_keeps_fixed_number_of_records(tmp_path, monkeypat
     assert resolved is not None and resolved.run_id == runs[0]["run_id"]
 
 
-def test_retention_failure_never_changes_the_pipeline_outcome(tmp_path, monkeypatch):
+def test_retention_failure_never_changes_the_pipeline_outcome(tmp_path, monkeypatch, freeze_datetime):
     _write_project(tmp_path)
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
     enable_auto_prune(monkeypatch, tmp_path)
+    # Record creation, planning and the recheck all share the fixed moment.
+    freeze_datetime(runs_module, NOW)
+    freeze_datetime(retention_module, NOW)
     seed_old_runs(tmp_path, "test", count=AUTO_PRUNE_KEEP_LAST + 1)
     runs_root = tmp_path / ".cdt" / "runs"
     external = tmp_path / "outside-runs"

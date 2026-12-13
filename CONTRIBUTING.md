@@ -26,6 +26,20 @@ Mypy checks the whole `cdt` package, including bodies of unannotated functions (
 
 Changes to the CLI should include tests for both readable human output and structured JSON where applicable. Release execution changes should cover failure, interruption, status persistence, and production confirmation.
 
+## Time in tests
+
+Unit tests must stay deterministic with respect to time: calendar expectations are never computed from real clocks, and unit tests never wait for real time to pass.
+
+- Pass a fixed moment through the production `now`/`now_value` parameters where they exist (for example `build_retention_plan` and `run_auto_prune`).
+- When a path has no injection point, patch the clock in the consumer module with the `freeze_datetime` fixture from `tests/conftest.py` (for example `cdt.retention` during its pre-deletion recheck, `cdt.runs` record creation, and the `history prune` CLI).
+- For deadlines and monotonic waits use the `managed_clock` fixture and `advance()` it instead of sleeping.
+- Within one scenario keep every clock aligned — record creation, retention planning, and the re-check before deletion must never mix fixed dates with real ones.
+- The fixtures in `tests/conftest.py` (`fixed_now`, `managed_clock`, `freeze_datetime`) are opt-in; nothing is `autouse`.
+
+Worked example: the retention scenarios in `tests/test_retention.py` seed records relative to the shared fixed moment and `test_retention_decisions_are_independent_of_the_calendar_date` runs the same scenario for fixed dates in different years and near day boundaries — identical relative record ages always produce identical deletion decisions.
+
+Exception: integration checks that drive real child processes (for example `tests/test_foreground_run.py` and `tests/test_agent_first.py`) keep real monotonic timers and waits; the unit-test rules above do not apply to them.
+
 ## Architecture
 
 The pipeline implementation is split into modules with explicit responsibilities and one-way dependencies; [docs/architecture.md](docs/architecture.md) maps each area to its owning module and states where new logic belongs. `pytest tests/test_architecture.py` enforces the established import boundaries: static description stays independent of runtime and CLI, context helper modules stay independent of the orchestrator, the executor never imports the YAML config module, and capture orchestration stays independent of the CLI and pipeline. Place new code below the layer that needs it and do not introduce back-edges.

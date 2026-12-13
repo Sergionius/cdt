@@ -137,15 +137,15 @@
 - Modify: `tests/test_services_appstore.py`
 - Modify: `CONTRIBUTING.md`
 
-- [ ] Добавить небольшие повторно используемые фикстуры фиксированного UTC-времени и управляемых monotonic-часов с продвижением без реального ожидания. Не делать их глобальными autouse.
-- [ ] Передавать фиксированное время через существующие `now` и `now_value`; в путях без инъекции подменять часы в модуле-потребителе.
-- [ ] Согласовать часы создания записей, планирования retention и повторной проверки при удалении; не оставлять смесь фиксированных и реальных дат внутри одного сценария.
-- [ ] Перевести текущие календарные расчёты свежести и возраста на фикстуры, включая CLI и auto-prune.
-- [ ] Заменить зависимый от текущего времени assertion deadline в `tests/test_services_appstore.py` проверкой с управляемыми часами.
-- [ ] Использовать общую monotonic-фикстуру в новых тестах wait/stop вместо дублирования локальных реализаций.
-- [ ] Сохранить реальные monotonic-таймеры и ожидания в интеграционных проверках настоящих процессов.
-- [ ] Документировать правило: unit-тесты времени используют инъекцию или локальную подмену; календарные ожидания не вычисляются от реальных часов. Привести исправленный retention-тест как пример.
-- [ ] Проверить одни и те же сценарии retention с фиксированными датами разных лет и около границы суток; результаты должны совпадать при одинаковом относительном возрасте записей.
+- [x] Добавить небольшие повторно используемые фикстуры фиксированного UTC-времени и управляемых monotonic-часов с продвижением без реального ожидания. Не делать их глобальными autouse.
+- [x] Передавать фиксированное время через существующие `now` и `now_value`; в путях без инъекции подменять часы в модуле-потребителе.
+- [x] Согласовать часы создания записей, планирования retention и повторной проверки при удалении; не оставлять смесь фиксированных и реальных дат внутри одного сценария.
+- [x] Перевести текущие календарные расчёты свежести и возраста на фикстуры, включая CLI и auto-prune.
+- [x] Заменить зависимый от текущего времени assertion deadline в `tests/test_services_appstore.py` проверкой с управляемыми часами.
+- [x] Использовать общую monotonic-фикстуру в новых тестах wait/stop вместо дублирования локальных реализаций.
+- [x] Сохранить реальные monotonic-таймеры и ожидания в интеграционных проверках настоящих процессов.
+- [x] Документировать правило: unit-тесты времени используют инъекцию или локальную подмену; календарные ожидания не вычисляются от реальных часов. Привести исправленный retention-тест как пример.
+- [x] Проверить одни и те же сценарии retention с фиксированными датами разных лет и около границы суток; результаты должны совпадать при одинаковом относительном возрасте записей.
 
 ### Task 6: Закрепить узкое статическое правило гигиены времени
 
@@ -237,3 +237,16 @@ Mypy применяется после завершения Task 2. Сборку
 - 13 новых/расширенных тестов в `tests/test_agent_release.py`; PID-проверки, `os.killpg`, `time.sleep` и `time.monotonic` везде подменены — реальных сигналов и реальных ожиданий нет.
 - Валидация: `pytest tests/test_agent_release.py` — 39 passed; `pytest tests/test_cli.py tests/test_foreground_run.py tests/test_run_record_regressions.py` — 84 passed; `pytest tests/test_cli.py tests/test_foreground_run.py tests/test_services_appstore.py` — 128 passed; `ruff check .` и `mypy cdt` (91 файл) — чисто.
 - Предсуществующий комбинированный отказ `tests/test_run_record_regressions.py::test_direct_run_finalizes_status_exit_and_log_before_releasing_owner_resources` (sys.modules-загрязнение `cdt_steps`) воспроизведён на базовом HEAD через `git stash` с тем же исходом (1 failed в комбинированных прогонах, файл проходит standalone): задача не добавила и не ухудшила его; отдельно `test_run_record_regressions.py` — 13 passed, `test_agent_release.py` — 39 passed.
+
+### Task 5
+
+- Общие фикстуры в новом `tests/conftest.py`, все opt-in (не autouse): константа `FIXED_NOW` (2026-10-22 12:00 UTC) и фикстура `fixed_now`; `ManagedMonotonicClock`/`managed_clock` с `advance()` без реального ожидания; `freeze_datetime(monkeypatch)` — фабрика, подменяющая `datetime` в модуле-потребителе подклассом с фиксированным `now` (наследует `fromisoformat`/`timedelta`/`astimezone`).
+- Инъекция через существующие параметры: планы строятся с `now=FIXED_NOW`/`now=NOW`, spy-сценарии в regression/agent-release/foreground тестах переведены с `datetime.now(timezone.utc)` на `FIXED_NOW`. Потребители без инъекции подменяются в их модуле: `cdt.retention` (планирование `run_auto_prune` по умолчанию и повторная проверка перед удалением в `execute_retention`) — 18 точек; `cdt.runs` (создание записей и `generate_run_id`) — в 9 сценариях, где записи создаются реальными прогонами pipeline; `cdt.cli_commands.history` (CLI `history prune`) — в 7 сценариях.
+- Часы согласованы: в каждом сценарии с фиксированными датами записей фиксированы также планирование и recheck; помощник `execute_plan` в `tests/test_retention.py` замораживает `retention`-часы для всех прямых прогонов plan+execute; сценарий без фиксированных дат (`test_run_modes_trigger_auto_prune_only_for_the_direct_owner`) оставлен полностью на реальных часах — смесь не создана.
+- CLI и auto-prune: `_make_finished_run`/`seed_old_runs`/`_seed_old_success` используют `FIXED_NOW`-возрасты; автопрун-тесты и CLI-prune-тесты работают на фиксированном моменте. Calendars устранены: `grep datetime.now tests/{test_retention,test_agent_release,test_foreground_run,test_run_record_regressions,test_cli,test_services_appstore}.py` — пусто.
+- Appstore: зависимый от реальных часов assertion `seen["deadline"] - appstore.time.time() <= 5` заменён управляемыми часами (`appstore.time.time → lambda: 1000.0`), проверяется точный `deadline == 1005.0`.
+- Wait/stop: локальные `clock = {"value": ...}` реализации в двух stop-тестах заменены общей фикстурой `managed_clock` (обёртки `ticking_monotonic`/`jumping_monotonic` поверх неё); поведение зонда часов сохранено (первый зонда задаёт deadline, следующие — за пределами grace).
+- Интеграционные таймеры сохранены: реальные `time.monotonic`/`time.time` и ожидания в `tests/test_foreground_run.py`, `tests/test_agent_first.py`, `tests/test_runner.py` не менялись (проверено diff).
+- Новый параметризованный тест `test_retention_decisions_are_independent_of_the_calendar_date` (4 фиксированные даты: високосный февраль у границы суток, сразу после полуночи, граница года, общий FIXED_NOW) доказывает одинаковые решения при одинаковом относительном возрасте записей.
+- CONTRIBUTING: добавлен раздел «Time in tests» с правилом (инъекция или подмена в модуле-потребителе, календарные ожидания не от реальных часов), описанием фикстур, примером исправленного retention-теста и исключением для интеграционных тестов реальных процессов.
+- Валидация: `ruff check .` — чисто; `mypy cdt` — 91 файл без ошибок; `pytest tests/test_architecture.py tests/test_workflows.py` — 17 passed; `pytest tests/test_agent_release.py tests/test_run_record_regressions.py tests/test_retention.py` — 125 passed + 1 предсуществующий комбинированный отказ (sys.modules-загрязнение `cdt_steps`, воспроизведён до изменений на этих же файлах: тот же единственный отказ, standalone-файл — 13 passed); `pytest tests/test_cli.py tests/test_foreground_run.py tests/test_services_appstore.py` — 128 passed; полный `pytest -q --cov=cdt` — 1515 passed. `python -m build`/`twine check` к тестово-документационной задаче неприменимы (состав wheel/sdist не меняется: тесты и CONTRIBUTING не упаковываются); финальная сборка останется за итоговой валидацией плана (Task 7).

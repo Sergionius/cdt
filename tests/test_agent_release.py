@@ -3,7 +3,7 @@ import json
 import os
 import signal
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import filelock
@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from cdt import agent_release, agent_release_worker
 from cdt import retention as retention_module
+from cdt import runs as runs_module
 from cdt.cli import app
 from cdt.redaction import SecretRedactor
 from cdt.retention import AUTO_PRUNE_KEEP_LAST, build_retention_plan, execute_retention
@@ -26,6 +27,7 @@ from cdt.runs import (
     write_json_atomic,
 )
 from cdt.user_settings import RUN_RETENTION, set_experimental_flag
+from tests.conftest import FIXED_NOW
 
 runner = CliRunner()
 
@@ -553,9 +555,12 @@ def test_agent_release_worker_finalization_failure_releases_lock_and_skips_auto_
     assert prune_calls == []  # a failed finalization is never a reason to clean up
 
 
-def test_agent_release_worker_owns_lifecycle_lock_until_finalized(tmp_path, monkeypatch):
+def test_agent_release_worker_owns_lifecycle_lock_until_finalized(tmp_path, monkeypatch, freeze_datetime):
     monkeypatch.chdir(tmp_path)
     _write_config(tmp_path)
+    # Record creation, planning and the deletion recheck all share the moment.
+    freeze_datetime(runs_module, FIXED_NOW)
+    freeze_datetime(retention_module, FIXED_NOW)
     record = create_run(tmp_path, "test", run_id="worker-run", detached=True)
 
     observed = {}
@@ -566,7 +571,7 @@ def test_agent_release_worker_owns_lifecycle_lock_until_finalized(tmp_path, monk
             lock_file = Path(lock.lock_file)
             observed["run_id"] = lock_file.parent.name
             observed["lock_file"] = lock_file
-            plan = build_retention_plan(tmp_path, now=datetime.now(timezone.utc), keep_last=0)
+            plan = build_retention_plan(tmp_path, now=FIXED_NOW, keep_last=0)
             result = execute_retention(tmp_path, plan)
             observed["deleted"] = [item.run_id for item in result.deleted]
             observed["skipped"] = {skip.run_id: skip.reason for skip in result.skipped}
@@ -612,7 +617,7 @@ def test_agent_release_worker_owns_lifecycle_lock_until_finalized(tmp_path, monk
     assert owner is not None
     release_run_lock(owner)
 
-    plan = build_retention_plan(tmp_path, now=datetime.now(timezone.utc), keep_last=0)
+    plan = build_retention_plan(tmp_path, now=FIXED_NOW, keep_last=0)
     outcome = execute_retention(tmp_path, plan)
     assert [item.run_id for item in outcome.deleted] == ["worker-run"]
     assert not record.root.exists()
@@ -764,7 +769,7 @@ def test_agent_release_stop_terminates_busy_detached_run_with_sigterm(tmp_path, 
     assert record.exit.read_text(encoding="utf-8") == "130\n"
 
 
-def test_agent_release_stop_escalates_to_sigkill_after_grace_timeout(tmp_path, monkeypatch):
+def test_agent_release_stop_escalates_to_sigkill_after_grace_timeout(tmp_path, monkeypatch, managed_clock):
     monkeypatch.chdir(tmp_path)
     record = create_run(tmp_path, "test", run_id="stubborn-run", detached=True)
     record.pid.write_text("4321\n", encoding="utf-8")
@@ -773,14 +778,15 @@ def test_agent_release_stop_escalates_to_sigkill_after_grace_timeout(tmp_path, m
     monkeypatch.setattr(agent_release.os, "killpg", lambda pid, sig: signals.append(sig))
     sleeps = []
     monkeypatch.setattr(agent_release.time, "sleep", lambda seconds: sleeps.append(seconds))
-    clock = {"value": 100.0}
 
-    def fake_monotonic():
-        value = clock["value"]
-        clock["value"] += 1000.0  # every probe jumps past the grace deadline
+    # The shared managed clock: the first probe sets the deadline, every next
+    # probe jumps past the grace deadline without real waiting.
+    def ticking_monotonic():
+        value = managed_clock()
+        managed_clock.advance(1000.0)
         return value
 
-    monkeypatch.setattr(agent_release.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(agent_release.time, "monotonic", ticking_monotonic)
 
     result = runner.invoke(app, ["agent-release", "stop", "--run", "stubborn-run", "--json"])
     payload = json.loads(result.output)
@@ -797,19 +803,21 @@ def test_agent_release_stop_escalates_to_sigkill_after_grace_timeout(tmp_path, m
 
 
 @pytest.mark.parametrize("vanish_signal", [signal.SIGTERM, signal.SIGKILL])
-def test_agent_release_stop_handles_process_vanishing_during_signal(tmp_path, monkeypatch, vanish_signal):
+def test_agent_release_stop_handles_process_vanishing_during_signal(
+    tmp_path, monkeypatch, vanish_signal, managed_clock
+):
     monkeypatch.chdir(tmp_path)
     record = create_run(tmp_path, "test", run_id="vanish-run", detached=True)
     record.pid.write_text("4321\n", encoding="utf-8")
     monkeypatch.setattr(agent_release, "_pid_running", lambda pid: True)
     monkeypatch.setattr(agent_release.time, "sleep", lambda seconds: None)
-    clock = {"value": 100.0}
 
-    def fake_monotonic():
-        clock["value"] += 1000.0
-        return clock["value"]
+    # The shared managed clock: even the first probe is past the grace deadline.
+    def jumping_monotonic():
+        managed_clock.advance(1000.0)
+        return managed_clock()
 
-    monkeypatch.setattr(agent_release.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(agent_release.time, "monotonic", jumping_monotonic)
     signals = []
 
     def fake_killpg(pid, sig):
@@ -1205,13 +1213,16 @@ def _seed_old_success(root: Path, pipeline: str, *, started: datetime) -> str:
     return paths.run_id
 
 
-def test_agent_release_worker_runs_auto_prune_once_after_finalization(tmp_path, monkeypatch):
+def test_agent_release_worker_runs_auto_prune_once_after_finalization(tmp_path, monkeypatch, freeze_datetime):
     monkeypatch.chdir(tmp_path)
     _write_config(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     set_experimental_flag(RUN_RETENTION, True)
+    # Record creation, planning and the recheck all share the fixed moment.
+    freeze_datetime(runs_module, FIXED_NOW)
+    freeze_datetime(retention_module, FIXED_NOW)
     record = create_run(tmp_path, "test", run_id="worker-run", detached=True)
-    started = datetime.now(timezone.utc) - timedelta(days=40)
+    started = FIXED_NOW - timedelta(days=40)
     old_ids = {_seed_old_success(tmp_path, "test", started=started) for _ in range(AUTO_PRUNE_KEEP_LAST + 3)}
 
     calls = []
