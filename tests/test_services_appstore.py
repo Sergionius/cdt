@@ -421,6 +421,9 @@ def test_asc_get_app_id_reports_missing_app(monkeypatch):
 
 
 def test_asc_wait_build_sets_client_deadline(monkeypatch):
+    # Managed wall clock: the deadline must be exactly now + timeout, without
+    # reading the real clock at assertion time.
+    monkeypatch.setattr(appstore.time, "time", lambda: 1000.0)
     seen = {}
 
     def fake_request(method, path, client, payload=None):
@@ -431,8 +434,7 @@ def test_asc_wait_build_sets_client_deadline(monkeypatch):
     client = appstore._AscClient({})
 
     assert appstore._asc_wait_build("app-1", "42", client, timeout_sec=5) == ("build-1", "VALID")
-    assert seen["deadline"] is not None
-    assert seen["deadline"] - appstore.time.time() <= 5
+    assert seen["deadline"] == 1005.0
 
 
 def test_asc_set_changelog_patches_existing_localization(monkeypatch):

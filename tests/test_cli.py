@@ -3,17 +3,21 @@ import re
 import signal
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from pathlib import Path
 
 from typer.testing import CliRunner
 
 from cdt import __version__
+from cdt import retention as retention_module
+from cdt import runs as runs_module
 from cdt import self_update as self_update_module
 from cdt.cli import app
+from cdt.cli_commands import history as history_module
 from cdt.pipeline.registry import _clear_steps_for_tests
 from cdt.runs import RunPaths, create_run, list_runs, read_json, run_paths, write_exit_code, write_json_atomic
 from tests._helpers import FakeResponse
+from tests.conftest import FIXED_NOW
 
 runner = CliRunner()
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -909,7 +913,7 @@ def _make_finished_run(
     """Create a finished-looking run record with a controlled start time."""
     paths = create_run(root, pipeline)
     if age_days is not None:
-        started = datetime.now(timezone.utc) - timedelta(days=age_days)
+        started = FIXED_NOW - timedelta(days=age_days)
         manifest = read_json(paths.manifest)
         manifest["started_at"] = started.isoformat()
         write_json_atomic(paths.manifest, manifest)
@@ -973,8 +977,11 @@ def test_prune_rejects_invalid_arguments_without_deleting(tmp_path, monkeypatch)
         assert paths.root.exists(), arguments
 
 
-def test_prune_preview_changes_nothing_and_confirm_deletes(tmp_path, monkeypatch):
+def test_prune_preview_changes_nothing_and_confirm_deletes(tmp_path, monkeypatch, freeze_datetime):
     monkeypatch.chdir(tmp_path)
+    # Records, the CLI plan and the deletion recheck share one fixed moment.
+    freeze_datetime(history_module, FIXED_NOW)
+    freeze_datetime(retention_module, FIXED_NOW)
     old = _make_finished_run(tmp_path, "test", age_days=60)
     fresh = _make_finished_run(tmp_path, "test", age_days=1)
 
@@ -1008,8 +1015,11 @@ def test_prune_preview_changes_nothing_and_confirm_deletes(tmp_path, monkeypatch
     assert fresh.root.exists()
 
 
-def test_prune_age_and_keep_last_are_independent_policies(tmp_path, monkeypatch):
+def test_prune_age_and_keep_last_are_independent_policies(tmp_path, monkeypatch, freeze_datetime):
     monkeypatch.chdir(tmp_path)
+    # Records, the CLI plan and the deletion recheck share one fixed moment.
+    freeze_datetime(history_module, FIXED_NOW)
+    freeze_datetime(retention_module, FIXED_NOW)
     old = _make_finished_run(tmp_path, "test", age_days=60)
     fresh = _make_finished_run(tmp_path, "test", age_days=1)
     other_old = _make_finished_run(tmp_path, "other", age_days=60)
@@ -1038,8 +1048,12 @@ def test_prune_age_and_keep_last_are_independent_policies(tmp_path, monkeypatch)
     assert fresh.root.exists()
 
 
-def test_prune_json_and_text_report_skips_without_error_exit(tmp_path, monkeypatch):
+def test_prune_json_and_text_report_skips_without_error_exit(tmp_path, monkeypatch, freeze_datetime):
     monkeypatch.chdir(tmp_path)
+    # Record creation, the CLI plan and the deletion recheck share one moment.
+    freeze_datetime(runs_module, FIXED_NOW)
+    freeze_datetime(history_module, FIXED_NOW)
+    freeze_datetime(retention_module, FIXED_NOW)
     active = create_run(tmp_path, "test")
     finished = _make_finished_run(tmp_path, "test", age_days=60)
 
@@ -1079,8 +1093,9 @@ def test_prune_reports_operation_errors_with_exit_code_1(tmp_path, monkeypatch):
     assert "Error:" in text_result.stderr
 
 
-def test_prune_text_preview_lists_record_details_and_totals(tmp_path, monkeypatch):
+def test_prune_text_preview_lists_record_details_and_totals(tmp_path, monkeypatch, freeze_datetime):
     monkeypatch.chdir(tmp_path)
+    freeze_datetime(history_module, FIXED_NOW)  # the preview plan uses the fixed moment
     old = _make_finished_run(tmp_path, "test", age_days=60, status="failed", exit_code=1)
     (old.root / "log").write_text("x" * 2048, encoding="utf-8")
 

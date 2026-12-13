@@ -242,6 +242,7 @@ def _asc_request(
     mutating = method.upper() != "GET"
     attempts = 0
     refreshed_after_401 = False
+    category: str | None
     while True:
         category = "unknown"
         detail = "unknown"

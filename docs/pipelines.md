@@ -768,7 +768,7 @@ There is no `web.deploy` step. Web artifacts are built with `web.build`, optiona
 
 ## Terminal sounds
 
-Several built-in build, upload and deploy steps play a short fail sound when they fail (Flutter/iOS/Android builds, `firebase.deploy`, `firebase.upload_app_distribution`, `google_play.upload_aab`, App Store steps, `git.commit_push`, web steps). The legacy `cdt` flows also play a success sound when the whole flow completes.
+Several built-in build, upload and deploy steps play a short fail sound when they fail (Flutter/iOS/Android builds, `firebase.deploy`, `firebase.upload_app_distribution`, `google_play.upload_aab`, App Store steps, `git.commit_push`, web steps).
 
 Sounds are opt-in and configured through environment variables (the project `.env` works as everywhere else):
 

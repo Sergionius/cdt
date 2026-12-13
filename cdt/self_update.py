@@ -310,6 +310,7 @@ def run_self_update(
             typer.echo("Update available.")
         return 0
 
+    method_info: tuple[str, bool] | None
     if manager is not None:
         method_info = (manager, False)
     else:

@@ -223,7 +223,7 @@ def _prepare_decisions(steps: Sequence[Step], ctx: PipelineContext) -> None:
 
 
 def _run_scoped_child(step: Step, ctx: PipelineContext, values: dict) -> None:
-    with ctx.values.scope(_step_id(step), values):
+    with ctx.scoped_values.scope(_step_id(step), values):
         _run_parallel_child(step, ctx)
 
 
@@ -328,7 +328,7 @@ def _is_descendant(selector: str | None, parent_id: str) -> bool:
 
 
 def _selected_parallel_child(selector: str | None, group_id: str) -> str | None:
-    if not _is_descendant(selector, group_id):
+    if selector is None or not _is_descendant(selector, group_id):
         return None
     remainder = selector[len(group_id) + 1 :]
     child_index = remainder.split("/", 1)[0]

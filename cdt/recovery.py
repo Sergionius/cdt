@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard, cast
 
 from . import __version__
 from .pipeline.conditions import evaluate_condition
@@ -34,11 +34,11 @@ def _require(condition: bool, code: str, message: str) -> None:
         raise _Blocked(code, message)
 
 
-def _strings(value: Any) -> bool:
+def _strings(value: Any) -> TypeGuard[list[str]]:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
-def _mapping(value: Any) -> bool:
+def _mapping(value: Any) -> TypeGuard[dict[str, str]]:
     return isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())
 
 
@@ -82,9 +82,17 @@ def diagnose_recovery(
     return redactor.redact_data(report)
 
 
-def _diagnose(cwd, env, run_id, pipeline, report, redactor):
+def _diagnose(
+    cwd: Path,
+    env: dict[str, str],
+    run_id: str | None,
+    pipeline: str | None,
+    report: dict[str, Any],
+    redactor: SecretRedactor,
+) -> None:
     paths = resolve_run(cwd, run_id=run_id, pipeline=pipeline)
-    _require(paths is not None, "run_not_found", "No matching recorded run was found.")
+    if paths is None:
+        raise _Blocked("run_not_found", "No matching recorded run was found.")
     _require(
         paths.root.resolve().parent == (cwd / ".cdt" / "runs").resolve()
         and not any(p.is_symlink() for p in (paths.root, paths.manifest, paths.status, paths.pid, paths.exit)),
@@ -94,21 +102,19 @@ def _diagnose(cwd, env, run_id, pipeline, report, redactor):
     manifest_bytes = paths.manifest.read_bytes()
     status_bytes = paths.status.read_bytes()
     manifest, saved = read_json(paths.manifest), read_json(paths.status)
-    _require(
-        isinstance(manifest, dict) and isinstance(saved, dict), "invalid_record", "Missing or invalid run records."
-    )
+    if not isinstance(manifest, dict) or not isinstance(saved, dict):
+        raise _Blocked("invalid_record", "Missing or invalid run records.")
     name = manifest.get("pipeline")
-    _require(
+    if not (
         isinstance(name, str)
         and bool(name)
         and saved.get("pipeline") == name
         and manifest.get("run_id") == saved.get("run_id") == paths.run_id
         and (pipeline is None or pipeline == name)
         and manifest.get("project_root") == str(cwd.resolve())
-        and manifest.get("schema_version") == saved.get("schema_version") == 1,
-        "record_mismatch",
-        "Run identity, project or schema does not match.",
-    )
+        and manifest.get("schema_version") == saved.get("schema_version") == 1
+    ):
+        raise _Blocked("record_mismatch", "Run identity, project or schema does not match.")
     report.update(
         run_id=paths.run_id,
         pipeline=name,
@@ -117,7 +123,8 @@ def _diagnose(cwd, env, run_id, pipeline, report, redactor):
         error=saved.get("error"),
     )
     completed = saved.get("completed_steps")
-    _require(_strings(completed), "invalid_progress", "Completed step IDs are missing or invalid.")
+    if not _strings(completed):
+        raise _Blocked("invalid_progress", "Completed step IDs are missing or invalid.")
     report["completed_steps"] = completed
     # An exit file alone is insufficient: a supervisor may still be flushing
     # output or releasing resources. Missing/corrupt PIDs are also uncertain.
@@ -145,11 +152,8 @@ def _diagnose(cwd, env, run_id, pipeline, report, redactor):
         "Only a finalized failed run can receive continuation advice.",
     )
     evidence = saved.get("recovery_evidence")
-    _require(
-        isinstance(evidence, dict) and evidence.get("version") == 1,
-        "missing_evidence",
-        "This run has no supported recovery evidence; inspect it manually.",
-    )
+    if not isinstance(evidence, dict) or evidence.get("version") != 1:
+        raise _Blocked("missing_evidence", "This run has no supported recovery evidence; inspect it manually.")
     digest = config_digest(cwd)
     _require(
         digest is not None and evidence.get("config_sha256") == digest,
@@ -181,37 +185,32 @@ def _diagnose(cwd, env, run_id, pipeline, report, redactor):
     )
     _require(name in config.pipelines, "pipeline_missing", "The recorded pipeline no longer exists.")
     spec = config.pipelines[name]
-    _require(
-        all(isinstance(step, StepSpec) for step in spec.steps),
-        "groups_require_review",
-        "Parallel/sequence groups require manual checkpoint and side-effect reconciliation.",
-    )
+    if not all(isinstance(step, StepSpec) for step in spec.steps):
+        raise _Blocked(
+            "groups_require_review",
+            "Parallel/sequence groups require manual checkpoint and side-effect reconciliation.",
+        )
+    steps = cast(list[StepSpec], spec.steps)
     inputs = saved.get("inputs")
     ids = manifest.get("ids")
-    _require(
-        _mapping(inputs) and inputs == manifest.get("inputs") and _strings(ids),
-        "invalid_inputs",
-        "Original inputs or task IDs are missing, malformed or inconsistent.",
-    )
+    if not _mapping(inputs) or inputs != manifest.get("inputs") or not _strings(ids):
+        raise _Blocked("invalid_inputs", "Original inputs or task IDs are missing, malformed or inconsistent.")
     _require(
         not any("***" in value for value in [*inputs.values(), *ids]),
         "redacted_inputs",
         "Original inputs or task IDs were redacted and cannot be reconstructed.",
     )
     validate_pipeline_inputs(spec, inputs)
-    all_ids = {str(i) for i in range(len(spec.steps))}
+    all_ids = {str(i) for i in range(len(steps))}
     _require(
         len(set(completed)) == len(completed) and set(completed) <= all_ids,
         "invalid_progress",
         "Completed step IDs do not match this pipeline.",
     )
     failed = saved.get("failed_step")
-    _require(
-        isinstance(failed, str) and failed in all_ids and failed not in completed,
-        "invalid_failure",
-        "The failed step is missing, unknown or already marked completed.",
-    )
-    decisions = {str(i): evaluate_condition(step.when, inputs) for i, step in enumerate(spec.steps)}
+    if not isinstance(failed, str) or failed not in all_ids or failed in completed:
+        raise _Blocked("invalid_failure", "The failed step is missing, unknown or already marked completed.")
+    decisions = {str(i): evaluate_condition(step.when, inputs) for i, step in enumerate(steps)}
     _require(
         saved.get("step_decisions") == decisions, "decisions_changed", "Saved step decisions do not match the inputs."
     )
@@ -227,21 +226,14 @@ def _diagnose(cwd, env, run_id, pipeline, report, redactor):
         "The record still contains active or failed parallel work.",
     )
     checkpoint = saved.get("values_state")
-    _require(
-        isinstance(checkpoint, dict) and checkpoint.get("groups") == {},
-        "invalid_checkpoint",
-        "A complete linear values checkpoint is required.",
-    )
+    if not isinstance(checkpoint, dict) or checkpoint.get("groups") != {}:
+        raise _Blocked("invalid_checkpoint", "A complete linear values checkpoint is required.")
     artifacts = saved.get("artifacts")
-    _require(
-        isinstance(artifacts, list)
-        and all(
-            isinstance(a, dict) and all(isinstance(a.get(k), str) and bool(a[k]) for k in ("name", "kind", "path"))
-            for a in artifacts
-        ),
-        "invalid_artifacts",
-        "Saved artifacts are malformed.",
-    )
+    if not isinstance(artifacts, list) or not all(
+        isinstance(a, dict) and all(isinstance(a.get(k), str) and bool(a[k]) for k in ("name", "kind", "path"))
+        for a in artifacts
+    ):
+        raise _Blocked("invalid_artifacts", "Saved artifacts are malformed.")
     _require(
         len({a["name"] for a in artifacts}) == len(artifacts), "invalid_artifacts", "Artifact names are duplicated."
     )
@@ -261,12 +253,12 @@ def _diagnose(cwd, env, run_id, pipeline, report, redactor):
         ) from None
     remaining = [
         {"step_id": str(i), "name": step.name}
-        for i, step in enumerate(spec.steps)
+        for i, step in enumerate(steps)
         if str(i) not in completed and decisions[str(i)] == "run"
     ]
     report["remaining_steps"] = remaining
     _require(
-        spec.steps[int(failed)].name in _REPEATABLE_OBSERVATIONS,
+        steps[int(failed)].name in _REPEATABLE_OBSERVATIONS,
         "uncertain_side_effects",
         "The failed step may already have changed local or external state; verify its outcome manually.",
     )
@@ -275,7 +267,7 @@ def _diagnose(cwd, env, run_id, pipeline, report, redactor):
     from .pipeline.builtins import _BUILTIN_METADATA
 
     _require(
-        all(step.name in _BUILTIN_METADATA for step in spec.steps),
+        all(step.name in _BUILTIN_METADATA for step in steps),
         "unknown_steps",
         "Unknown steps require manual review; recovery never loads project plugins.",
     )

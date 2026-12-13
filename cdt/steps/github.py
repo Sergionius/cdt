@@ -312,7 +312,7 @@ class WaitReleaseStep:
             ) from exc
         wheel, sdist = _release_distributions(release.files, package, version)
         missing = [label for label, file in (("wheel", wheel), ("sdist", sdist)) if not file]
-        if missing:
+        if not wheel or not sdist:
             raise ReleaseWaitFailure(
                 f"PyPI release {package} {version} is missing required files: {', '.join(missing)}. "
                 f"Published files: {', '.join(release.files) if release.files else 'none'}",

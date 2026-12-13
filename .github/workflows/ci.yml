@@ -27,6 +27,9 @@ jobs:
       - name: Ruff
         run: python -m ruff check .
 
+      - name: Typecheck
+        run: python -m mypy cdt
+
       - name: Compile
         run: python -m compileall cdt tests
 

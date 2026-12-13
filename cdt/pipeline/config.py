@@ -34,7 +34,7 @@ from .specs import (
 try:
     import yaml
 except ModuleNotFoundError:  # pragma: no cover - exercised only without dependency installed.
-    yaml = None
+    yaml = None  # type: ignore[assignment]
 
 __all__ = [
     "ConfiguredStep",
@@ -72,7 +72,7 @@ def load_pipeline_config(cwd: Path, filename: str = "cdt.yaml") -> PipelineConfi
 
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:  # type: ignore[attr-defined]
+    except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         location = f" line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
         example = (

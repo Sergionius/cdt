@@ -115,7 +115,7 @@ def pipeline_validate(
     register_builtin_steps()
     load_plugins(config.plugins)
     errors = validate_pipeline(config, name)
-    warnings: list[dict[str, str]] = []
+    warnings = []
     if strict and not errors:
         warnings = _strict_warnings(config, name)
         errors.extend(_strict_errors(warnings))

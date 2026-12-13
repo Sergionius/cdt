@@ -4,6 +4,7 @@ from collections.abc import Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from copy import deepcopy
 from threading import local
+from typing import Any
 
 import typer
 
@@ -41,8 +42,8 @@ class ScopedValues(MutableMapping):
 
     def merge(self, base: dict, branches: dict[str, dict]) -> None:
         missing = object()
-        changes = {}
-        owners = {}
+        changes: dict[str, Any] = {}
+        owners: dict[str, Any] = {}
         for branch_id, snapshot in branches.items():
             for key in sorted(base.keys() | snapshot.keys()):
                 value = snapshot.get(key, missing)

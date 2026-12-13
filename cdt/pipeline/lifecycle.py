@@ -53,6 +53,8 @@ def prepare_run_record(
     if not record_run:
         return None
     if capture_child:
+        if run_id is None:
+            raise typer.BadParameter("Foreground capture child requires a run record id")
         paths = run_paths(cwd, run_id)
         if not paths.root.exists():
             raise typer.BadParameter(f"Foreground capture child requires an existing run record: {run_id}")

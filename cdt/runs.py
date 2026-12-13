@@ -254,17 +254,18 @@ def resolve_run(cwd: Path, *, run_id: str | None = None, pipeline: str | None = 
         return paths if paths.root.is_dir() else None
     if pipeline:
         marker = latest_marker(cwd, pipeline)
+        record: RunPaths | None
         try:
             latest_id = marker.read_text(encoding="utf-8").strip()
-            paths = run_paths(cwd, latest_id)
+            record = run_paths(cwd, latest_id)
         except (OSError, ValueError):
-            paths = None
-        if paths is not None and paths.root.is_dir():
-            manifest = read_json(paths.manifest) or {}
-            status = read_json(paths.status) or {}
+            record = None
+        if record is not None and record.root.is_dir():
+            manifest = read_json(record.manifest) or {}
+            status = read_json(record.status) or {}
             # Different names can share a filesystem-safe marker slug.
             if (status.get("pipeline") or manifest.get("pipeline")) == pipeline:
-                return paths
+                return record
         recent = list_runs(cwd, limit=1, pipeline=pipeline)
         return run_paths(cwd, recent[0]["run_id"]) if recent else None
     recent = list_runs(cwd, limit=1)

@@ -187,9 +187,10 @@ def _step_object_schema(name: str, step_class: type) -> dict[str, Any]:
             if field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING:
                 required.append(field.name)
     else:
-        signature = inspect.signature(step_class.__init__)
+        init_method = getattr(step_class, "__init__")
+        signature = inspect.signature(init_method)
         try:
-            hints = get_type_hints(step_class.__init__)
+            hints = get_type_hints(init_method)
         except (NameError, TypeError):
             hints = {}
         for parameter in signature.parameters.values():

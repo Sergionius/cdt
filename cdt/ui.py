@@ -11,9 +11,11 @@ try:
     from rich.live import Live
     from rich.table import Table
 except Exception:  # pragma: no cover
-    Console = None
-    Live = None
-    Table = None
+    # Optional dependency: rich may be absent. Keep the None fallback for the
+    # runtime guard below; the ignores mark these as deliberate rebindings.
+    Console = None  # type: ignore[assignment, misc]
+    Live = None  # type: ignore[assignment, misc]
+    Table = None  # type: ignore[assignment, misc]
 
 _PRETTY_TRACKER = None
 
