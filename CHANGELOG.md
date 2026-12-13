@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Nothing yet.
+- Removed the legacy `cdt.flows` orchestration package (`testing`, `ios`, `prod`, `deploy` flows) and its tests; the supported automation surface is the declarative pipeline (`cdt.yaml`), CLI commands, and the Python SDK. Undocumented imports of `cdt.flows.*` are no longer supported and will raise `ModuleNotFoundError`.
 
 ## v0.13.0 - 2026-12-10
 
