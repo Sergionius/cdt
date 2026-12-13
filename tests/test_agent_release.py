@@ -15,6 +15,7 @@ from cdt import agent_release, agent_release_worker
 from cdt import retention as retention_module
 from cdt import runs as runs_module
 from cdt.cli import app
+from cdt.pipeline.registry import _clear_steps_for_tests
 from cdt.redaction import SecretRedactor
 from cdt.retention import AUTO_PRUNE_KEEP_LAST, build_retention_plan, execute_retention
 from cdt.runs import (
@@ -30,6 +31,12 @@ from cdt.user_settings import RUN_RETENTION, set_experimental_flag
 from tests.conftest import FIXED_NOW
 
 runner = CliRunner()
+
+
+def teardown_function():
+    _clear_steps_for_tests()
+    sys.modules.pop("cdt_steps.demo", None)
+    sys.modules.pop("cdt_steps", None)
 
 
 class FakeProcess:
@@ -315,6 +322,54 @@ def test_agent_release_worker_preserves_recorded_terminal_status(tmp_path, monke
     assert agent_release_worker.main() == 0
     assert json.loads(record.status.read_text(encoding="utf-8")) == recorded
     assert record.exit.read_text(encoding="utf-8") == "0\n"
+
+
+@pytest.mark.parametrize("run_id", ["", "../invalid"])
+def test_worker_rejects_invalid_explicit_run_id(tmp_path, monkeypatch, run_id):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        agent_release_worker.sys,
+        "argv",
+        _worker_argv(run_id, tmp_path / "output.log", tmp_path / "exit", tmp_path / "status.json"),
+    )
+    spawned = _record_worker_popen(monkeypatch)
+    assert agent_release_worker.main() == 1
+    assert spawned == []
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("terminal_status", ["success", "failed", "cancelled", "blocked"])
+def test_worker_io_failure_preserves_child_terminal_evidence(tmp_path, monkeypatch, terminal_status):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("UPLOAD_TOKEN", "worker-secret")
+    record = create_run(tmp_path, "test", run_id="io-failure", detached=True)
+    recorded = {"status": terminal_status, "finished_at": "T1", "error": "child evidence"}
+    monkeypatch.setattr(
+        agent_release_worker.sys, "argv", _worker_argv(record.run_id, record.log, record.exit, record.status)
+    )
+    prune_calls = _spy_auto_prune(monkeypatch)
+
+    class BrokenOutput:
+        def read(self, size):
+            write_json_atomic(record.status, recorded)
+            raise OSError("output read failed with worker-secret")
+
+    class FinishedChild:
+        stdout = BrokenOutput()
+
+    monkeypatch.setattr(agent_release_worker.subprocess, "Popen", lambda *a, **kw: FinishedChild())
+
+    assert agent_release_worker.main() == 1
+    assert read_json(record.status) == recorded
+    assert record.exit.read_text(encoding="utf-8") == "1\n"
+    assert "worker-secret" not in record.log.read_text(encoding="utf-8")
+    assert "output read failed with ***" in record.log.read_text(encoding="utf-8")
+    assert prune_calls == []
+    lock = acquire_run_lock(record)
+    try:
+        assert lock is not None
+    finally:
+        release_run_lock(lock)
 
 
 def test_agent_release_worker_initializes_redactor_once(tmp_path, monkeypatch):

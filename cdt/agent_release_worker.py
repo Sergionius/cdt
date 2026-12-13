@@ -59,7 +59,7 @@ def main() -> int:
     # record or a lock still held by another owner means this worker must not
     # launch the pipeline, write into the record or prune anything.
     lifecycle: filelock.FileLock | None = None
-    if args.run_id:
+    if args.run_id is not None:
         try:
             record = run_paths(cwd, args.run_id)
         except ValueError:
@@ -82,7 +82,7 @@ def main() -> int:
             return 1
         if lifecycle is None:
             print(
-                f"agent_release_worker: lifecycle lock for {args.run_id} is held by its owner; refusing to start",
+                f"agent_release_worker: lifecycle handover for {args.run_id} unavailable; refusing to start",
                 file=sys.stderr,
             )
             return 1
@@ -146,8 +146,13 @@ def main() -> int:
                 "run_id": args.run_id,
                 "pipeline": args.pipeline,
             }
-            payload.update({"status": "failed", "error": message.strip(), "finished_at": now(), "updated_at": now()})
-            write_json_atomic(status_path, redactor.redact_data(payload))
+            # Keep the child's terminal result as evidence even when the
+            # supervising worker fails. Its own failure is recorded in exit/log.
+            if payload.get("status") not in {"success", "failed", "cancelled", "blocked"}:
+                payload.update(
+                    {"status": "failed", "error": message.strip(), "finished_at": now(), "updated_at": now()}
+                )
+                write_json_atomic(status_path, redactor.redact_data(payload))
         except Exception:
             print(message.strip(), file=sys.stderr)
         exit_code = 1
