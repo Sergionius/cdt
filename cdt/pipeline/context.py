@@ -83,6 +83,15 @@ class PipelineContext:
         if not isinstance(self.values, ScopedValues):
             self.values = ScopedValues(self.values)
 
+    @property
+    def scoped_values(self) -> ScopedValues:
+        """The normalized values store: always ``ScopedValues`` after ``__post_init__``."""
+        values = self.values
+        if not isinstance(values, ScopedValues):  # pragma: no cover - normalized in __post_init__
+            values = ScopedValues(values)
+            self.values = values
+        return values
+
     def redact(self, text: str) -> str:
         return self._redactor.redact(text)
 
@@ -199,11 +208,11 @@ class PipelineContext:
 
     @_synchronized
     def mark_parallel_step_completed(self, step_id: str) -> None:
-        branch_id = self.values.branch_id
+        branch_id = self.scoped_values.branch_id
         if branch_id is not None:
             for group in self.values_groups.values():
                 if branch_id in group["branches"]:
-                    group["branches"][branch_id] = self.values.copy()
+                    group["branches"][branch_id] = self.scoped_values.copy()
         if step_id in self.running_steps:
             self.running_steps.remove(step_id)
         if step_id not in self.parallel_completed:
@@ -238,7 +247,7 @@ class PipelineContext:
     @_synchronized
     def begin_values_group(self, group_id: str, branch_ids: list[str]) -> tuple[dict, dict]:
         if group_id not in self.values_groups:
-            base = deepcopy(self.values.root)
+            base = deepcopy(self.scoped_values.root)
             self.values_groups[group_id] = {
                 "base": base,
                 "branches": {branch_id: deepcopy(base) for branch_id in branch_ids},
@@ -249,7 +258,7 @@ class PipelineContext:
 
     @_synchronized
     def merge_values_group(self, group_id: str, base: dict, branches: dict) -> None:
-        self.values.merge(base, branches)
+        self.scoped_values.merge(base, branches)
         del self.values_groups[group_id]
         if group_id not in self.completed_steps:
             self.completed_steps.append(group_id)
@@ -268,14 +277,14 @@ class PipelineContext:
                 or not all(isinstance(branch, dict) for branch in group["branches"].values())
             ):
                 raise typer.BadParameter("Invalid resume branch checkpoint")
-        self.values.root = deepcopy(state["root"])
+        self.scoped_values.root = deepcopy(state["root"])
         self.values_groups = deepcopy(state["groups"])
 
     def values_checkpoint(self) -> dict:
         return {
             "version": 1,
             "restorable": True,
-            "root": deepcopy(self.values.root),
+            "root": deepcopy(self.scoped_values.root),
             "groups": deepcopy(self.values_groups),
         }
 

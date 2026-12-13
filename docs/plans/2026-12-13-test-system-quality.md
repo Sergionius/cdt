@@ -70,14 +70,25 @@
 - Modify: `CONTRIBUTING.md`
 - Modify: файлы `cdt/`, отмеченные первым baseline-прогоном; точный список определяется его диагностикой, включая проверку контрактов `cdt/pipeline/configured.py` и `cdt/pipeline/preparation.py`.
 
-- [ ] Добавить совместимую с поддерживаемыми версиями Python dev-зависимость mypy и необходимые сторонние stubs по результатам диагностики.
-- [ ] Настроить единый запуск `python -m mypy cdt`, `check_untyped_defs` и обнаружение неиспользуемых suppressions; не включать обязательный `strict`.
-- [ ] Выполнить baseline по всему пакету и исправить ошибки аннотаций, сужения типов и интерфейсов без изменения поведения.
-- [ ] Не исключать внутренние модули из проверки и не применять глобальные `ignore_errors` или `ignore_missing_imports`. Исключения для действительно нетипизированных внешних библиотек ограничивать их модулями и пояснять.
-- [ ] Сохранить union шагов и групп во всех соответствующих контрактах; не маскировать несовместимость заменой на `Any`.
-- [ ] Добавить команду mypy в существующую CI-матрицу Python 3.10–3.13 и Linux/macOS, а также в CONTRIBUTING.
-- [ ] Дополнить `tests/test_workflows.py` проверкой наличия команды полного typecheck.
-- [ ] Перед завершением задачи получить зелёные mypy, Ruff и полный pytest; не оставлять промежуточный падающий CI как отдельный завершённый этап.
+- [x] Добавить совместимую с поддерживаемыми версиями Python dev-зависимость mypy и необходимые сторонние stubs по результатам диагностики.
+- [x] Настроить единый запуск `python -m mypy cdt`, `check_untyped_defs` и обнаружение неиспользуемых suppressions; не включать обязательный `strict`.
+- [x] Выполнить baseline по всему пакету и исправить ошибки аннотаций, сужения типов и интерфейсов без изменения поведения.
+- [x] Не исключать внутренние модули из проверки и не применять глобальные `ignore_errors` или `ignore_missing_imports`. Исключения для действительно нетипизированных внешних библиотек ограничивать их модулями и пояснять.
+- [x] Сохранить union шагов и групп во всех соответствующих контрактах; не маскировать несовместимость заменой на `Any`.
+- [x] Добавить команду mypy в существующую CI-матрицу Python 3.10–3.13 и Linux/macOS, а также в CONTRIBUTING.
+- [x] Дополнить `tests/test_workflows.py` проверкой наличия команды полного typecheck.
+- [x] Перед завершением задачи получить зелёные mypy, Ruff и полный pytest; не оставлять промежуточный падающий CI как отдельный завершённый этап.
+
+#### Task 2
+
+- Baseline: 128 ошибок в 23 файлах (mypy 2.4.1, `--check-untyped-defs`). Ключевой контракт: протокол `Step` объявлял `name` как изменяемый атрибут, а группы шагов (`ParallelStepGroup`/`SequentialStepGroup`) — read-only property, поэтому union `ConfiguredStep | ParallelStepGroup | SequentialStepGroup` не удовлетворял `Step`. Исправление: член `name` в протоколе объявлен через `@property` (read-only); присваиваний `step.name` в коде нет. Union сохранён везде, `Any`-маскировки нет.
+- В `PipelineContext` добавлено свойство `scoped_values` (после `__post_init__` хранилище всегда `ScopedValues`); публичный контракт `values: ScopedValues | dict[str, str]` сохранён, внутренние обращения переведены на свойство.
+- В `cdt/recovery.py` сужение типов выполнено эквивалентными `if not ...: raise _Blocked(...)` с теми же кодами и сообщениями (поведение идентично `_require`), `TypeGuard` для `_strings`/`_mapping`, `cast(list[StepSpec], ...)` после явной проверки отсутствия групп.
+- Фазовые инварианты `google_play_state.py`/`appstore_state.py` сужены существующим в проекте паттерном `assert ... is not None` (как в `steps/python.py`); поведение на штатных путях не меняется.
+- `cdt/runner.py`: Popen теперь получает `env=` напрямую; `env=None` наследует окружение так же, как опущенный дефолт (тест `tests/test_runner.py::test_run_verbose_uses_popen_without_temp_log` обновлён на `{"env": None}`).
+- `cdt/pipeline/lifecycle.py`: добавлен явный `typer.BadParameter` для `capture_child` без `run_id` (ранее в этом невалидном пути падал `TypeError` внутри `run_paths`).
+- Stub-зависимости: `types-PyYAML`, `types-httplib2`. Для `googleapiclient.*` и `google_auth_httplib2.*` stubs не существуют — единственное точечное `ignore_missing_imports` через `[[tool.mypy.overrides]]` с комментарием в `pyproject.toml`; глобальных исключений нет, внутренние модули не исключались.
+- С mypy 2.4.1 + stubs PyYAML вскрылись два ранее скрытых места в `cdt/pipeline/config.py` (fallback `yaml = None` и ставший неиспользуемым `type: ignore`); исправлены точечно.
 
 ### Task 3: Закрепить безопасные отказы релизного воркера
 

@@ -474,6 +474,7 @@ class GooglePlayPublishOperation:
 
         if checkpoint.phase == PHASE_EDIT_CREATED:
             # The target track is checked before anything is uploaded.
+            assert checkpoint.edit_id is not None  # the edit was created in the intent phase
             checkpoint.source_release = self._check_target_track(checkpoint.edit_id)
             self._save(path, checkpoint)
             self._ensure_bundle_uploaded(path, checkpoint, aab_sha256)
@@ -497,6 +498,7 @@ class GooglePlayPublishOperation:
 
     def _ensure_bundle_uploaded(self, path: Path, checkpoint: PublishCheckpoint, aab_sha256: str) -> None:
         edit_id = checkpoint.edit_id
+        assert edit_id is not None  # the edit is created before the upload phase
         matches = self._bundles_matching_sha(edit_id, aab_sha256)
         if len(matches) > 1:
             raise UploadMismatchError(
@@ -539,6 +541,7 @@ class GooglePlayPublishOperation:
     # -- track update -------------------------------------------------------------
 
     def _update_target_track(self, path: Path, checkpoint: PublishCheckpoint) -> None:
+        assert checkpoint.edit_id is not None and checkpoint.version_code is not None  # set by earlier phases
         releases = build_target_releases(checkpoint.source_release, self._intent, checkpoint.version_code)
         try:
             self._client.update_track(self._package, checkpoint.edit_id, self._intent.track, releases)
@@ -560,6 +563,7 @@ class GooglePlayPublishOperation:
         self._save(path, checkpoint)
 
     def _commit(self, path: Path, checkpoint: PublishCheckpoint) -> "PublishOutcome":
+        assert checkpoint.edit_id is not None  # the edit exists once the track update is saved
         try:
             self._client.commit_edit(self._package, checkpoint.edit_id)
         except GooglePlayError as exc:
@@ -673,6 +677,7 @@ class GooglePlayPublishOperation:
                 return False
         fraction = release.get("userFraction")
         if self._intent.release_status == RELEASE_STATUS_IN_PROGRESS:
+            assert self._intent.user_fraction is not None  # validated at the step boundary for in-progress
             return fraction is not None and float(fraction) == float(self._intent.user_fraction)
         return fraction is None
 
@@ -834,6 +839,7 @@ class GooglePlayPublishOperation:
             if candidate.name == own_name:
                 continue
             other = load_checkpoint(candidate)  # corrupted files stop publication here
+            assert other is not None  # the candidate was just listed; vanished files cannot conflict
             if other.package_name != self._package or other.phase == PHASE_CONFIRMED:
                 continue
             raise ConflictingOperationError(

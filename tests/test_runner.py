@@ -48,7 +48,8 @@ def test_run_verbose_uses_popen_without_temp_log(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(runner.subprocess, "Popen", fake_popen)
 
     assert runner._run(["echo", "hello world"], cwd=tmp_path) == 7
-    assert calls == [(["echo", "hello world"], tmp_path, {})]
+    # env=None inherits the parent environment and matches the omitted default.
+    assert calls == [(["echo", "hello world"], tmp_path, {"env": None})]
     assert "$ echo 'hello world'" in capsys.readouterr().out
 
 

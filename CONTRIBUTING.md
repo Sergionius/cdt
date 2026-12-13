@@ -15,11 +15,14 @@ Run before opening a pull request:
 
 ```bash
 .venv/bin/ruff check .
+.venv/bin/python -m mypy cdt
 .venv/bin/pytest -q
 .venv/bin/pytest --cov=cdt --cov-report=term
 .venv/bin/python -m build
 .venv/bin/twine check dist/*
 ```
+
+Mypy checks the whole `cdt` package, including bodies of unannotated functions (`check_untyped_defs`); full `strict` mode is not required. Do not exclude internal modules and do not add global `ignore_errors` or `ignore_missing_imports`; exceptions for genuinely untyped third-party libraries stay limited to their modules in `pyproject.toml` and are documented there. Unused `# type: ignore` comments are reported and must be removed.
 
 Changes to the CLI should include tests for both readable human output and structured JSON where applicable. Release execution changes should cover failure, interruption, status persistence, and production confirmation.
 

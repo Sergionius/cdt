@@ -158,11 +158,11 @@ def _tail_text(path: Path, lines: int = 60) -> str:
 
 def _run(command: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> int:
     cmd_preview = " ".join(shlex.quote(x) for x in command)
-    child_env = os.environ | env if env is not None else None
+    child_env: dict[str, str] | None = os.environ | env if env is not None else None
     if config.UI_MODE == "verbose":
         typer.echo(f"$ {cmd_preview} (cwd={cwd})")
-        popen_kwargs = {"env": child_env} if child_env is not None else {}
-        proc = subprocess.Popen(command, cwd=cwd, **popen_kwargs)
+        # env=None inherits the parent environment, matching the omitted default.
+        proc = subprocess.Popen(command, cwd=cwd, env=child_env)
         return proc.wait()
 
     if config.UI_MODE != "pretty":
@@ -177,7 +177,7 @@ def _run(command: list[str], *, cwd: Path, env: dict[str, str] | None = None) ->
             stdin=subprocess.DEVNULL,
             stdout=f,
             stderr=subprocess.STDOUT,
-            **({"env": child_env} if child_env is not None else {}),
+            env=child_env,
         )
         code = proc.wait()
 

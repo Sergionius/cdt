@@ -1305,6 +1305,7 @@ class AppStoreReviewOperation:
             if candidate.name == own_name:
                 continue
             other = load_review_checkpoint(candidate)  # corrupted files stop submission here
+            assert other is not None  # the candidate was just listed; vanished files cannot conflict
             if other.bundle_id != self._intent.bundle_id or other.phase == PHASE_CONFIRMED:
                 continue
             raise ConflictingOperationError(

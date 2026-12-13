@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import shutil
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 from ..services.webhook import ENV_KEY_RE
 from .registry import get_step_metadata
-from .specs import ParallelSpec, PipelineConfig, PipelineItemSpec, SequenceSpec
+from .specs import ParallelSpec, PipelineConfig, PipelineItemSpec, SequenceSpec, StepSpec
 from .validation import pipeline_names, validate_pipeline
 
 
@@ -87,7 +88,7 @@ def preflight_payload(
     }
 
 
-def _iter_steps(items: list[PipelineItemSpec]):
+def _iter_steps(items: Sequence[PipelineItemSpec]) -> Iterator[StepSpec]:
     for item in items:
         if isinstance(item, (ParallelSpec, SequenceSpec)):
             yield from _iter_steps(item.steps)

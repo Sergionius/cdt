@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from difflib import get_close_matches
+from typing import Any
 
 import typer
 
@@ -13,7 +14,7 @@ def _string_tuple(value: object, field_name: str) -> tuple[str, ...]:
     if isinstance(value, str):
         return (value,)
     try:
-        items = tuple(value)  # type: ignore[arg-type]
+        items: tuple[Any, ...] = tuple(value)  # type: ignore[arg-type]
     except TypeError as exc:
         raise ValueError(f"{field_name} must contain strings") from exc
     if not all(isinstance(item, str) and item for item in items):

@@ -18,6 +18,12 @@ def test_all_workflow_pytest_commands_are_quiet():
                 assert " -q" in stripped or stripped.endswith("pytest -q"), workflow
 
 
+def test_ci_runs_full_package_typecheck():
+    text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+
+    assert "python -m mypy cdt" in text
+
+
 def test_ci_cli_smoke_covers_agent_release_help():
     text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
 
