@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Nothing yet.
+
+## v0.14.0 - 2026-12-13
+
 - Harden agent-release detached worker failure handling. With `--run-id`, the worker refuses to launch the pipeline when the run record disappeared or its lifecycle lock cannot be handed over (non-zero exit, no writes into another owner's record, no recreation of a vanished record, no auto-prune); legacy invocations without `--run-id` behave exactly as before. An acquired lifecycle lock is now always released on preparation, log, status and exit-code write failures; a failed finalization returns a non-zero result, keeps redacted diagnostics (or a stderr fallback when storage is unavailable) and suppresses auto-prune; auto-prune runs exactly once and only after successful finalization and lock release. Removed a duplicated secret-redactor initialization.
 - Removed the legacy `cdt.flows` orchestration package (`testing`, `ios`, `prod`, `deploy` flows) and its tests; the supported automation surface is the declarative pipeline (`cdt.yaml`), CLI commands, and the Python SDK. Undocumented imports of `cdt.flows.*` are no longer supported and will raise `ModuleNotFoundError`.
 
