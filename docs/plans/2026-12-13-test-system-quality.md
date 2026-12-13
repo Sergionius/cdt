@@ -116,14 +116,14 @@
 - Modify: `cdt/cli_commands/agent_release.py` — только минимальные исправления выявленных регрессий.
 - Modify: `CHANGELOG.md` — если меняется наблюдаемое поведение.
 
-- [ ] Проверить умерший PID без exit-файла и terminal status: `status` и `wait` возвращают `stale`, не модифицируя запись.
-- [ ] Проверить неизвестный run, отсутствующий PID, уже умерший процесс и отказ останавливать foreground-run.
-- [ ] Проверить остановку занятого detached-run через SIGTERM, эскалацию до SIGKILL по таймауту и исчезновение процесса во время отправки сигнала.
-- [ ] Подменять PID-проверки, сигналы, sleep и monotonic; не посылать реальные сигналы.
-- [ ] Дополнить JSON-проверки `start/status/stop`: корректный JSON без постороннего stdout, существующие обязательные поля, `stop_result`, редактирование секретов и текущие коды завершения CLI.
-- [ ] Для `start --json` проверить ошибки конфигурации, неизвестный pipeline, неверные inputs и необходимость production-confirmation без вызова запуска.
-- [ ] Сохранить разрешение run по `--run`, по последнему запуску pipeline и существующие легаси-пути файлов.
-- [ ] Выполнить focused pytest для agent-release и CLI, mypy и Ruff.
+- [x] Проверить умерший PID без exit-файла и terminal status: `status` и `wait` возвращают `stale`, не модифицируя запись.
+- [x] Проверить неизвестный run, отсутствующий PID, уже умерший процесс и отказ останавливать foreground-run.
+- [x] Проверить остановку занятого detached-run через SIGTERM, эскалацию до SIGKILL по таймауту и исчезновение процесса во время отправки сигнала.
+- [x] Подменять PID-проверки, сигналы, sleep и monotonic; не посылать реальные сигналы.
+- [x] Дополнить JSON-проверки `start/status/stop`: корректный JSON без постороннего stdout, существующие обязательные поля, `stop_result`, редактирование секретов и текущие коды завершения CLI.
+- [x] Для `start --json` проверить ошибки конфигурации, неизвестный pipeline, неверные inputs и необходимость production-confirmation без вызова запуска.
+- [x] Сохранить разрешение run по `--run`, по последнему запуску pipeline и существующие легаси-пути файлов.
+- [x] Выполнить focused pytest для agent-release и CLI, mypy и Ruff.
 
 ### Task 5: Сделать времязависимые unit-тесты детерминированными
 
@@ -230,3 +230,10 @@ Mypy применяется после завершения Task 2. Сборку
 - Тесты: восемь новых/расширенных регрессий в `tests/test_agent_release.py` на subprocess-фейках и fault injection (`_BusyProjectLock`, сломанные `_load_project_env`/`write_json_atomic`, spy на `run_auto_prune` и `SecretRedactor.from_env`); существующий тест отсутствующего terminal status параметризован по exit-кодам 0/7 с проверкой redaction и дополнен тестом сохранения уже записанного terminal status; он же переключён на реальную run-запись, поскольку run-id-режим теперь требует существующую запись.
 - Предсуществующий отказ вне задачи: `tests/test_run_record_regressions.py::test_direct_run_finalizes_status_exit_and_log_before_releasing_owner_resources` падает в комбинированном прогоне и на базовом HEAD (проверка через `git stash`: те же 1 failed/99 passed из-за `sys.modules`-загрязнения `cdt_steps` между двумя предсуществующими тестами). Задача не добавила и не ухудшила его: с изменениями 108 passed + тот же единственный отказ. Гигиена модулей — предмет последующих задач плана, здесь не чинился.
 - Валидация: `ruff check .`, `mypy cdt` (91 файл), комбинированный focused pytest agent-release/run-record/retention, а также полный `tests/test_agent_first.py` (61 passed) как non-regression для реальных subprocess-вызовов воркера с `--run-id` по mkdir-only директориям записи.
+
+### Task 4
+
+- Все запланированные сценарии воспроизведены на текущей реализации без единого расхождения: `stale` для умершего PID без exit-файла и terminal status возвращается и `status`, и `wait` без ожиданий и без записи в диск; stop отклоняет неизвестный run, отсутствующий PID, уже умерший процесс и foreground-run (`not_detached`); SIGTERM завершает занятой detached-run, таймаут эскалирует до SIGKILL, `ProcessLookupError` при SIGTERM даёт `not_running` без изменений записи, при SIGKILL — `killed` с финализацией `cancelled`; JSON-контракты `start/status/stop` и коды выхода 0/1/2 подтверждены; разрешение по `--run`, по последнему запуску pipeline и легаси-пути `agent-release-<pipeline>.*` сохранены. Минимальных исправлений в `cdt/agent_release.py` и `cdt/cli_commands/agent_release.py` не потребовалось, наблюдаемое поведение не изменилось — CHANGELOG не тронут.
+- 13 новых/расширенных тестов в `tests/test_agent_release.py`; PID-проверки, `os.killpg`, `time.sleep` и `time.monotonic` везде подменены — реальных сигналов и реальных ожиданий нет.
+- Валидация: `pytest tests/test_agent_release.py` — 39 passed; `pytest tests/test_cli.py tests/test_foreground_run.py tests/test_run_record_regressions.py` — 84 passed; `pytest tests/test_cli.py tests/test_foreground_run.py tests/test_services_appstore.py` — 128 passed; `ruff check .` и `mypy cdt` (91 файл) — чисто.
+- Предсуществующий комбинированный отказ `tests/test_run_record_regressions.py::test_direct_run_finalizes_status_exit_and_log_before_releasing_owner_resources` (sys.modules-загрязнение `cdt_steps`) воспроизведён на базовом HEAD через `git stash` с тем же исходом (1 failed в комбинированных прогонах, файл проходит standalone): задача не добавила и не ухудшила его; отдельно `test_run_record_regressions.py` — 13 passed, `test_agent_release.py` — 39 passed.

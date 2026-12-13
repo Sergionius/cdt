@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import signal
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -123,6 +124,9 @@ def test_agent_release_start_creates_metadata_without_streaming_log(tmp_path, mo
     assert payload["status"] == "running"
     assert payload["pipeline"] == "test"
     assert payload["run_id"]
+    # The machine-readable contract: every required field is always present.
+    for key in ("pid", "exit_code", "log", "status_file", "last_log_update"):
+        assert key in payload
     run_dir = tmp_path / ".cdt" / "runs" / payload["run_id"]
     assert payload["log"] == str(run_dir / "output.log")
     assert (run_dir / "pid").read_text(encoding="utf-8").strip() == str(os.getpid())
@@ -614,15 +618,395 @@ def test_agent_release_worker_owns_lifecycle_lock_until_finalized(tmp_path, monk
     assert not record.root.exists()
 
 
-def test_agent_release_stop_handles_missing_pid(tmp_path, monkeypatch):
+def test_agent_release_status_and_wait_report_stale_without_touching_record(tmp_path, monkeypatch):
+    """A dead PID without exit file or terminal status reads as stale, read-only."""
     monkeypatch.chdir(tmp_path)
+    record = create_run(tmp_path, "test", run_id="stale-run", detached=True)
+    record.status.write_text(json.dumps({"status": "running"}), encoding="utf-8")
+    record.pid.write_text("4321\n", encoding="utf-8")
+    monkeypatch.setattr(agent_release, "_pid_running", lambda pid: False)
+    sleeps = []
+    monkeypatch.setattr(agent_release.time, "sleep", lambda seconds: sleeps.append(seconds))
+    status_before = record.status.read_bytes()
 
-    result = runner.invoke(app, ["agent-release", "stop", "test", "--json"])
+    result = runner.invoke(app, ["agent-release", "status", "--run", "stale-run", "--json"])
+    payload = json.loads(result.output)
+
+    assert result.exit_code == 0
+    assert payload["status"] == "stale"
+    assert payload["pid"] == 4321
+    assert payload["exit_code"] is None
+
+    waited = runner.invoke(
+        app,
+        ["agent-release", "status", "--run", "stale-run", "--wait", "--timeout", "5s", "--json"],
+    )
+    waited_payload = json.loads(waited.output)
+
+    assert waited.exit_code == 0
+    assert waited_payload["status"] == "stale"
+    assert "wait_status" not in waited_payload
+    assert sleeps == []  # stale is terminal for wait: nothing was awaited
+    # Reading the status never finalizes the record on disk.
+    assert record.status.read_bytes() == status_before
+    assert not record.exit.exists()
+    assert record.pid.read_text(encoding="utf-8").strip() == "4321"
+
+
+def test_agent_release_stop_unknown_run_reports_missing_pid(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    killpg_calls = []
+    monkeypatch.setattr(agent_release.os, "killpg", lambda pid, sig: killpg_calls.append(sig))
+
+    result = runner.invoke(app, ["agent-release", "stop", "--run", "no-such-run", "--json"])
     payload = json.loads(result.output)
 
     assert result.exit_code == 0
     assert payload["status"] == "unknown"
     assert payload["stop_result"] == "missing_pid"
+    assert killpg_calls == []
+    assert not (tmp_path / ".cdt" / "runs" / "no-such-run").exists()
+
+    # Stopping by pipeline name without any record behaves the same way.
+    by_pipeline = runner.invoke(app, ["agent-release", "stop", "test", "--json"])
+    by_pipeline_payload = json.loads(by_pipeline.output)
+
+    assert by_pipeline.exit_code == 0
+    assert by_pipeline_payload["status"] == "unknown"
+    assert by_pipeline_payload["stop_result"] == "missing_pid"
+
+
+def test_agent_release_stop_without_pid_file_reports_missing_pid(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    record = create_run(tmp_path, "test", run_id="pidless-run", detached=True)
+    killpg_calls = []
+    monkeypatch.setattr(agent_release.os, "killpg", lambda pid, sig: killpg_calls.append(sig))
+    status_before = record.status.read_bytes()
+
+    result = runner.invoke(app, ["agent-release", "stop", "--run", "pidless-run", "--json"])
+    payload = json.loads(result.output)
+
+    assert result.exit_code == 0
+    assert payload["status"] == "queued"
+    assert payload["stop_result"] == "missing_pid"
+    assert killpg_calls == []
+    assert record.status.read_bytes() == status_before
+    assert not record.exit.exists()
+
+
+def test_agent_release_stop_dead_process_reports_not_running(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    record = create_run(tmp_path, "test", run_id="dead-run", detached=True)
+    record.pid.write_text("4321\n", encoding="utf-8")
+    monkeypatch.setattr(agent_release, "_pid_running", lambda pid: False)
+    killpg_calls = []
+    monkeypatch.setattr(agent_release.os, "killpg", lambda pid, sig: killpg_calls.append(sig))
+    status_before = record.status.read_bytes()
+
+    result = runner.invoke(app, ["agent-release", "stop", "--run", "dead-run", "--json"])
+    payload = json.loads(result.output)
+
+    assert result.exit_code == 0
+    assert payload["status"] == "stale"
+    assert payload["stop_result"] == "not_running"
+    assert killpg_calls == []  # a dead process is never signalled
+    assert record.status.read_bytes() == status_before
+    assert not record.exit.exists()
+
+
+def test_agent_release_stop_refuses_foreground_run(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    record = create_run(tmp_path, "test", run_id="fg-run", detached=False)
+    record.pid.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    monkeypatch.setattr(agent_release, "_pid_running", lambda pid: True)
+    killpg_calls = []
+    monkeypatch.setattr(agent_release.os, "killpg", lambda pid, sig: killpg_calls.append(sig))
+    status_before = record.status.read_bytes()
+
+    result = runner.invoke(app, ["agent-release", "stop", "--run", "fg-run", "--json"])
+    payload = json.loads(result.output)
+
+    assert result.exit_code == 0
+    assert payload["status"] == "running"
+    assert payload["stop_result"] == "not_detached"
+    assert killpg_calls == []  # a foreground run is never signalled
+    assert record.status.read_bytes() == status_before
+    assert not record.exit.exists()
+
+
+def test_agent_release_stop_terminates_busy_detached_run_with_sigterm(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    record = create_run(tmp_path, "test", run_id="busy-run", detached=True)
+    record.pid.write_text("4321\n", encoding="utf-8")
+    running = {"value": True}
+    monkeypatch.setattr(agent_release, "_pid_running", lambda pid: running["value"])
+    signals = []
+
+    def fake_killpg(pid, sig):
+        signals.append(sig)
+        running["value"] = False  # the process group dies on the graceful signal
+
+    monkeypatch.setattr(agent_release.os, "killpg", fake_killpg)
+    sleeps = []
+    monkeypatch.setattr(agent_release.time, "sleep", lambda seconds: sleeps.append(seconds))
+
+    result = runner.invoke(app, ["agent-release", "stop", "--run", "busy-run", "--json"])
+    payload = json.loads(result.output)
+
+    assert result.exit_code == 0
+    assert signals == [signal.SIGTERM]
+    assert payload["stop_result"] == "terminated"
+    assert payload["status"] == "cancelled"
+    assert payload["exit_code"] == 130
+    assert sleeps == []  # the process died before the first grace-period sleep
+    status = json.loads(record.status.read_text(encoding="utf-8"))
+    assert status["status"] == "cancelled"
+    assert record.exit.read_text(encoding="utf-8") == "130\n"
+
+
+def test_agent_release_stop_escalates_to_sigkill_after_grace_timeout(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    record = create_run(tmp_path, "test", run_id="stubborn-run", detached=True)
+    record.pid.write_text("4321\n", encoding="utf-8")
+    monkeypatch.setattr(agent_release, "_pid_running", lambda pid: True)
+    signals = []
+    monkeypatch.setattr(agent_release.os, "killpg", lambda pid, sig: signals.append(sig))
+    sleeps = []
+    monkeypatch.setattr(agent_release.time, "sleep", lambda seconds: sleeps.append(seconds))
+    clock = {"value": 100.0}
+
+    def fake_monotonic():
+        value = clock["value"]
+        clock["value"] += 1000.0  # every probe jumps past the grace deadline
+        return value
+
+    monkeypatch.setattr(agent_release.time, "monotonic", fake_monotonic)
+
+    result = runner.invoke(app, ["agent-release", "stop", "--run", "stubborn-run", "--json"])
+    payload = json.loads(result.output)
+
+    assert result.exit_code == 0
+    assert signals == [signal.SIGTERM, signal.SIGKILL]
+    assert payload["stop_result"] == "killed"
+    assert payload["status"] == "cancelled"
+    assert payload["exit_code"] == 130
+    assert sleeps == []  # the fake clock skips the whole grace window
+    status = json.loads(record.status.read_text(encoding="utf-8"))
+    assert status["status"] == "cancelled"
+    assert record.exit.read_text(encoding="utf-8") == "130\n"
+
+
+@pytest.mark.parametrize("vanish_signal", [signal.SIGTERM, signal.SIGKILL])
+def test_agent_release_stop_handles_process_vanishing_during_signal(tmp_path, monkeypatch, vanish_signal):
+    monkeypatch.chdir(tmp_path)
+    record = create_run(tmp_path, "test", run_id="vanish-run", detached=True)
+    record.pid.write_text("4321\n", encoding="utf-8")
+    monkeypatch.setattr(agent_release, "_pid_running", lambda pid: True)
+    monkeypatch.setattr(agent_release.time, "sleep", lambda seconds: None)
+    clock = {"value": 100.0}
+
+    def fake_monotonic():
+        clock["value"] += 1000.0
+        return clock["value"]
+
+    monkeypatch.setattr(agent_release.time, "monotonic", fake_monotonic)
+    signals = []
+
+    def fake_killpg(pid, sig):
+        signals.append(sig)
+        if sig == vanish_signal:
+            raise ProcessLookupError  # the process disappears while signalling
+
+    monkeypatch.setattr(agent_release.os, "killpg", fake_killpg)
+
+    result = runner.invoke(app, ["agent-release", "stop", "--run", "vanish-run", "--json"])
+    payload = json.loads(result.output)
+
+    assert result.exit_code == 0
+    if vanish_signal == signal.SIGTERM:
+        # The process disappeared while the term signal was being delivered:
+        # nothing is marked and the record stays untouched.
+        assert signals == [signal.SIGTERM]
+        assert payload["stop_result"] == "not_running"
+        assert payload["status"] == "running"
+        status = json.loads(record.status.read_text(encoding="utf-8"))
+        assert status["status"] == "queued"
+        assert not record.exit.exists()
+    else:
+        # The process disappeared before the kill escalation: the stop still
+        # finalizes the run it owned as cancelled.
+        assert signals == [signal.SIGTERM, signal.SIGKILL]
+        assert payload["stop_result"] == "killed"
+        assert payload["status"] == "cancelled"
+        assert record.exit.read_text(encoding="utf-8") == "130\n"
+
+
+def test_agent_release_status_json_contract_and_secret_redaction(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("STATUS_TOKEN", "status-secret")
+    record = create_run(tmp_path, "test", run_id="json-run", detached=True)
+    record.status.write_text(
+        json.dumps({"status": "failed", "error": "boom with status-secret"}),
+        encoding="utf-8",
+    )
+    write_exit_code(record.exit, 1)
+
+    result = runner.invoke(app, ["agent-release", "status", "--run", "json-run", "--json"])
+    # Parsing the whole stdout as one JSON document proves there is no
+    # extraneous non-JSON output around the payload.
+    payload = json.loads(result.output)
+
+    assert result.exit_code == 0
+    assert payload["schema_version"] == 1
+    for key in ("status", "run_id", "pipeline", "pid", "exit_code", "log", "status_file", "last_log_update"):
+        assert key in payload
+    assert payload["run_id"] == "json-run"
+    assert payload["pipeline"] == "test"
+    assert payload["exit_code"] == 1
+    assert payload["log"] == str(record.log)
+    assert payload["status_file"] == str(record.status)
+    assert "boom with ***" in payload["error"]
+    assert "status-secret" not in result.output
+
+    # Usage errors keep the current CLI exit code for status and stop.
+    assert runner.invoke(app, ["agent-release", "status"]).exit_code == 2
+    assert runner.invoke(app, ["agent-release", "stop"]).exit_code == 2
+
+
+def test_agent_release_start_json_reports_configuration_errors_without_launching(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def no_launch(*args, **kwargs):
+        raise AssertionError("start must not spawn a worker for invalid configuration")
+
+    monkeypatch.setattr(agent_release.subprocess, "Popen", no_launch)
+
+    # Missing configuration file.
+    missing = runner.invoke(app, ["agent-release", "start", "test", "--json"])
+    missing_payload = json.loads(missing.output)
+
+    assert missing.exit_code == 1
+    assert missing_payload["status"] == "error"
+    assert "Pipeline config not found" in missing_payload["error"]
+
+    # Unknown pipeline.
+    _write_config(tmp_path)
+    unknown = runner.invoke(app, ["agent-release", "start", "nope", "--json"])
+    unknown_payload = json.loads(unknown.output)
+
+    assert unknown.exit_code == 1
+    assert unknown_payload["status"] == "error"
+    assert unknown_payload["pipeline"] == "nope"
+    assert "Unknown pipeline: nope" in unknown_payload["error"]
+
+    # Invalid pipeline input.
+    invalid = runner.invoke(
+        app,
+        ["agent-release", "start", "test", "--input", "version=0.1.0", "--json"],
+    )
+    invalid_payload = json.loads(invalid.output)
+
+    assert invalid.exit_code == 1
+    assert invalid_payload["status"] == "error"
+    assert "Unknown pipeline input" in invalid_payload["error"]
+
+    # None of the rejected starts touched the run records or spawned anything.
+    assert not (tmp_path / ".cdt" / "runs").exists()
+
+
+def test_agent_release_start_json_requires_production_confirmation_without_launching(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cdt.yaml").write_text(
+        "\n".join(
+            [
+                "version: 1",
+                "pipelines:",
+                "  ship-it:",
+                "    risk: production",
+                "    steps:",
+                "      - notify.success",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    spawned = []
+
+    def fake_popen(cmd, **kwargs):
+        spawned.append(list(cmd))
+        return FakeProcess()
+
+    monkeypatch.setattr(agent_release.subprocess, "Popen", fake_popen)
+
+    result = runner.invoke(app, ["agent-release", "start", "ship-it", "--json"])
+    payload = json.loads(result.output)
+
+    assert result.exit_code == 2
+    assert payload["status"] == "confirmation_required"
+    assert payload["required_confirmation"] == "ship-it"
+    assert not any(any("agent_release_worker" in arg for arg in cmd) for cmd in spawned)
+    assert not (tmp_path / ".cdt" / "runs").exists()
+
+    # The exact confirmation lets the start through.
+    confirmed = runner.invoke(app, ["agent-release", "start", "ship-it", "--confirm", "ship-it", "--json"])
+    confirmed_payload = json.loads(confirmed.output)
+
+    assert confirmed.exit_code == 0
+    assert confirmed_payload["status"] == "running"
+    worker_spawns = [cmd for cmd in spawned if any("agent_release_worker" in arg for arg in cmd)]
+    assert len(worker_spawns) == 1
+
+
+def test_agent_release_resolves_run_by_explicit_id_and_pipeline_latest(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    create_run(tmp_path, "test", run_id="run-old", detached=True)
+    create_run(tmp_path, "test", run_id="run-new", detached=True)
+
+    latest = json.loads(runner.invoke(app, ["agent-release", "status", "test", "--json"]).output)
+
+    assert latest["run_id"] == "run-new"
+
+    explicit = json.loads(runner.invoke(app, ["agent-release", "status", "--run", "run-old", "--json"]).output)
+
+    assert explicit["run_id"] == "run-old"
+
+
+def test_agent_release_status_and_stop_keep_legacy_pipeline_paths(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cdt_dir = tmp_path / ".cdt"
+    cdt_dir.mkdir()
+    (cdt_dir / "agent-release-test.pid").write_text("4321\n", encoding="utf-8")
+    (cdt_dir / "agent-release-test.status.json").write_text(
+        json.dumps({"status": "running"}),
+        encoding="utf-8",
+    )
+    (cdt_dir / "agent-release-test.log").write_text("legacy log\n", encoding="utf-8")
+    running = {"value": True}
+    monkeypatch.setattr(agent_release, "_pid_running", lambda pid: running["value"])
+    signals = []
+
+    def fake_killpg(pid, sig):
+        signals.append(sig)
+        running["value"] = False
+
+    monkeypatch.setattr(agent_release.os, "killpg", fake_killpg)
+    monkeypatch.setattr(agent_release.time, "sleep", lambda seconds: None)
+
+    status_payload = json.loads(runner.invoke(app, ["agent-release", "status", "test", "--json"]).output)
+
+    assert status_payload["run_id"] is None  # legacy files have no run id
+    assert status_payload["status"] == "running"
+
+    result = runner.invoke(app, ["agent-release", "stop", "test", "--json"])
+    payload = json.loads(result.output)
+
+    assert result.exit_code == 0
+    assert signals == [signal.SIGTERM]
+    assert payload["stop_result"] == "terminated"
+    assert payload["status"] == "cancelled"
+    assert (cdt_dir / "agent-release-test.exit").read_text(encoding="utf-8") == "130\n"
+    status_after = json.loads((cdt_dir / "agent-release-test.status.json").read_text(encoding="utf-8"))
+    assert status_after["status"] == "cancelled"
 
 
 def test_agent_release_start_propagates_inputs_to_worker_and_manifest(tmp_path, monkeypatch):
