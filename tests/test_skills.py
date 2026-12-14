@@ -32,14 +32,6 @@ def test_cdt_release_skill_is_agent_skill_compatible():
         assert phrase in body
 
 
-def test_ai_agent_docs_link_to_cdt_release_skill():
-    root = Path(__file__).resolve().parents[1]
-
-    assert "skills/cdt-release/SKILL.md" in (root / "docs" / "ai-agents.md").read_text(encoding="utf-8")
-    assert "skills/cdt-release/SKILL.md" in (root / "docs" / "skills.md").read_text(encoding="utf-8")
-    assert "skills/cdt-release/SKILL.md" in (root / "README.md").read_text(encoding="utf-8")
-
-
 def test_repository_agent_rules_reference_cdt_release_skill():
     root = Path(__file__).resolve().parents[1]
     agents = (root / "AGENTS.md").read_text(encoding="utf-8")
@@ -72,13 +64,15 @@ def test_cdt_release_skill_documents_retention_contract():
         assert phrase in body
 
 
-def test_retention_contract_is_documented_for_users_and_agents():
+def test_release_skill_and_retention_are_documented_for_users_and_agents():
     root = Path(__file__).resolve().parents[1]
     runs_doc = (root / "docs" / "runs.md").read_text(encoding="utf-8")
     agents_doc = (root / "docs" / "ai-agents.md").read_text(encoding="utf-8")
     readme = (root / "README.md").read_text(encoding="utf-8")
     skills_doc = (root / "docs" / "skills.md").read_text(encoding="utf-8")
 
+    for doc in (readme, agents_doc, skills_doc):
+        assert "skills/cdt-release/SKILL.md" in doc
     assert "cdt history prune --older-than 14d --confirm --json" in runs_doc
     assert "--keep-last 10 --pipeline test" in runs_doc
     assert "### Experimental auto-retention" in runs_doc

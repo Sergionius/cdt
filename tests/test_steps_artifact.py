@@ -60,15 +60,16 @@ def test_copy_artifact_to_default_downloads(tmp_path, monkeypatch):
     assert calls == [(src, fake_home / "Downloads" / "app.ipa")]
 
 
-@pytest.mark.parametrize("kind", [ArtifactKind.APK, ArtifactKind.AAB])
+# Exercise both Android kinds, but test shared prefix normalization only once.
 @pytest.mark.parametrize(
-    ("env_value", "expected_name"),
+    ("kind", "env_value", "expected_name"),
     [
-        ("myapp", "myapp_app-release.bin"),
-        (None, "app-release.bin"),
-        ("", "app-release.bin"),
-        ("  myapp  ", "myapp_app-release.bin"),
-        ("   ", "app-release.bin"),
+        (ArtifactKind.AAB, "myapp", "myapp_app-release.bin"),
+        (ArtifactKind.APK, "myapp", "myapp_app-release.bin"),
+        (ArtifactKind.APK, None, "app-release.bin"),
+        (ArtifactKind.APK, "", "app-release.bin"),
+        (ArtifactKind.APK, "  myapp  ", "myapp_app-release.bin"),
+        (ArtifactKind.APK, "   ", "app-release.bin"),
     ],
 )
 def test_copy_artifact_android_prefix_variants(tmp_path, monkeypatch, kind, env_value, expected_name):
@@ -90,13 +91,12 @@ def test_copy_artifact_android_prefix_variants(tmp_path, monkeypatch, kind, env_
     assert ctx.artifacts["android"].path == src
 
 
-@pytest.mark.parametrize("kind", [ArtifactKind.APK, ArtifactKind.AAB])
-def test_copy_artifact_android_prefix_custom_destination(tmp_path, kind):
+def test_copy_artifact_android_prefix_custom_destination(tmp_path):
     ctx = make_ctx(tmp_path)
     ctx.env[ANDROID_ARTIFACT_PREFIX_ENV] = "myapp"
     src = tmp_path / "app-release.bin"
     src.write_text("artifact", encoding="utf-8")
-    ctx.register_artifact("android", BuildArtifact(kind, src, "Android"))
+    ctx.register_artifact("android", BuildArtifact(ArtifactKind.AAB, src, "Android"))
 
     CopyArtifactToDownloadsStep("android", destination="out").run(ctx)
 
@@ -108,8 +108,15 @@ def test_copy_artifact_android_prefix_custom_destination(tmp_path, kind):
     assert ctx.artifacts["android"].path == src
 
 
-@pytest.mark.parametrize("kind", [ArtifactKind.APK, ArtifactKind.AAB])
-@pytest.mark.parametrize("bad_value", ["my/app", "my\\app", "bad\x01name"])
+@pytest.mark.parametrize(
+    ("kind", "bad_value"),
+    [
+        (ArtifactKind.AAB, "my/app"),
+        (ArtifactKind.APK, "my/app"),
+        (ArtifactKind.APK, "my\\app"),
+        (ArtifactKind.APK, "bad\x01name"),
+    ],
+)
 def test_copy_artifact_rejects_unsafe_android_prefix(tmp_path, monkeypatch, kind, bad_value):
     ctx = make_ctx(tmp_path)
     ctx.env[ANDROID_ARTIFACT_PREFIX_ENV] = bad_value

@@ -22,7 +22,7 @@ from cdt.pipeline.builtins import register_builtin_steps
 from cdt.pipeline.config import resolve_value
 from cdt.pipeline.registry import _clear_steps_for_tests
 from cdt.runner import CommandRunner
-from cdt.schema import bundled_schema_path, schema_payload
+from cdt.schema import schema_payload
 from cdt.services import appstore, appstore_state
 from cdt.services.appstore_state import (
     PHASE_CONFIRMED,
@@ -103,10 +103,13 @@ def test_schema_marks_options_required_and_boolean_typed():
 
     submit_options = options_by_name[SUBMIT_REVIEW_STEP_NAME]
     assert submit_options["required"] == ["whats_new", "release_mode", "phased_release"]
-    assert submit_options["properties"]["whats_new"]["type"] == "object"
+    assert sorted(submit_options["properties"]) == ["phased_release", "release_mode", "whats_new"]
+    assert submit_options["properties"]["whats_new"] == {
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+    }
     assert submit_options["properties"]["release_mode"]["type"] == "string"
     assert submit_options["properties"]["phased_release"]["type"] == "boolean"
-    assert payload == json.loads(bundled_schema_path().read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(
@@ -414,12 +417,12 @@ def test_update_metadata_schema_marks_options_required_and_typed():
 
     options = options_by_name["appstore.update_metadata"]
     assert options["required"] == ["version", "localizations"]
+    assert sorted(options["properties"]) == ["localizations", "version"]
     assert options["properties"]["version"] == {"type": "string"}
     assert options["properties"]["localizations"] == {
         "type": "object",
         "additionalProperties": {"type": "object", "additionalProperties": {"type": "string"}},
     }
-    assert payload == json.loads(bundled_schema_path().read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(

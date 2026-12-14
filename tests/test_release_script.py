@@ -83,12 +83,7 @@ def test_release_pipeline_has_safe_step_order():
 
     names = [step.name for step in pipeline.steps]
     assert names == RELEASE_STEP_ORDER
-
-
-def test_release_pipeline_preflights_version_before_any_mutation():
-    pipeline = _release_pipeline()
-
-    names = [step.name for step in pipeline.steps]
+    # Catch unsafe reordering even if the expected list is updated too.
     assert names.index("git.require_synced_main") < names.index("release.require_version_available")
     assert names.index("release.require_version_available") < names.index("python.prepare_release")
     assert names.index("python.prepare_release") < names.index("git.release_commit")

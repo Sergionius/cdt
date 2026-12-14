@@ -16,8 +16,7 @@ Run before opening a pull request:
 ```bash
 .venv/bin/ruff check .
 .venv/bin/python -m mypy cdt
-.venv/bin/pytest -q
-.venv/bin/pytest --cov=cdt --cov-report=term
+.venv/bin/pytest -q --cov=cdt --cov-report=term
 .venv/bin/python -m build
 .venv/bin/twine check dist/*
 ```
@@ -25,6 +24,10 @@ Run before opening a pull request:
 Mypy checks the whole `cdt` package, including bodies of unannotated functions (`check_untyped_defs`); full `strict` mode is not required. Do not exclude internal modules and do not add global `ignore_errors` or `ignore_missing_imports`; exceptions for genuinely untyped third-party libraries stay limited to their modules in `pyproject.toml` and are documented there. Unused `# type: ignore` comments are reported and must be removed.
 
 Changes to the CLI should include tests for both readable human output and structured JSON where applicable. Release execution changes should cover failure, interruption, status persistence, and production confirmation.
+
+PRs run pytest on Linux and macOS with Python 3.10 and 3.13; pushes to main also cover 3.11 and 3.12. CI builds one wheel and tests its installation in every environment. Mypy runs on both operating systems with Python 3.10.
+
+Before adding a test, identify the regression it catches. Keep option and schema details in step tests, and use CLI tests for command behavior and agreement with the bundled schema. Share cases for common logic, not for independent implementations of publication or recovery.
 
 ## Time in tests
 

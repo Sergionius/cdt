@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Nothing yet.
+- Consolidated redundant tests and reduced repeated CI work on pull requests. The full Linux/macOS and Python 3.10–3.13 matrix still runs on main. No CLI or release pipeline changes.
 
 ## v0.14.0 - 2026-12-13
 
